@@ -8,7 +8,7 @@ use merc_aterm::ATermRef;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::DataAbstractionRef;
-use merc_data::DataApplicationRef;
+use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataExpressionVisitor;
 use merc_data::DataVariable;
@@ -308,67 +308,52 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
     type Break = Infallible;
     type Error = PbesWellTypedError;
 
-    fn visit_variable(
+    fn visit_node(
         &mut self,
-        variable: &DataVariableRef<'a>,
+        kind: &DataExpressionKind<'a>,
         scope: usize,
     ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        if self.seen.insert((Term::copy(variable), scope))
-            && !self.scopes.binds(scope, variable)
-            && !self.global_variables.iter().any(|global| global.copy() == *variable)
-        {
-            return Err(PbesWellTypedError::UndeclaredFreeVariable {
-                location: self.location.clone(),
-                variable: variable.to_string(),
-            });
-        }
-
-        Ok(ControlFlow::Continue(Step::Into(scope)))
-    }
-
-    fn visit_application(
-        &mut self,
-        application: &DataApplicationRef<'a>,
-        scope: usize,
-    ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        Ok(ControlFlow::Continue(self.step(Term::copy(application), scope)))
-    }
-
-    fn visit_binder(
-        &mut self,
-        binder: &DataAbstractionRef<'a>,
-        scope: usize,
-    ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        let step = match self.step(Term::copy(binder), scope) {
-            Step::Into(scope) => Step::Into(self.scopes.push(scope, binder.variables().to_vec(), false)),
-            step => step,
-        };
-        Ok(ControlFlow::Continue(step))
-    }
-
-    fn visit_where_clause(
-        &mut self,
-        clause: &DataWhereClauseRef<'a>,
-        scope: usize,
-    ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        if let Step::Into(scope) = self.step(Term::copy(clause), scope) {
-            // The traversal would visit the values of the declarations and the body in the same
-            // scope, but only the body is in the scope of the declared variables, so both are
-            // visited here instead.
-            let declarations = list_elements(Term::copy(clause).arg(1));
-            for declaration in &declarations {
-                self.try_visit(&DataExpressionRef::from(declaration.arg(1)), scope)?;
+        let step = match kind {
+            DataExpressionKind::Variable(variable) => {
+                if self.seen.insert((Term::copy(variable), scope))
+                    && !self.scopes.binds(scope, variable)
+                    && !self.global_variables.iter().any(|global| global.copy() == *variable)
+                {
+                    return Err(PbesWellTypedError::UndeclaredFreeVariable {
+                        location: self.location.clone(),
+                        variable: variable.to_string(),
+                    });
+                }
+                Step::Into(scope)
             }
+            DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::MachineNumber(_) => Step::Into(scope),
+            DataExpressionKind::Application(application) => self.step(Term::copy(application), scope),
+            DataExpressionKind::Abstraction(binder) => match self.step(Term::copy(binder), scope) {
+                Step::Into(scope) => Step::Into(self.scopes.push(scope, binder.variables().to_vec(), false)),
+                step => step,
+            },
+            DataExpressionKind::WhereClause(clause) => {
+                if let Step::Into(scope) = self.step(Term::copy(clause), scope) {
+                    // The traversal would visit the values of the declarations and the body in the
+                    // same scope, but only the body is in the scope of the declared variables, so
+                    // both are visited here instead.
+                    let declarations = list_elements(Term::copy(clause).arg(1));
+                    for declaration in &declarations {
+                        self.try_visit(&DataExpressionRef::from(declaration.arg(1)), scope)?;
+                    }
 
-            let variables = declarations
-                .iter()
-                .map(|declaration| DataVariable::from(declaration.arg(0).protect()))
-                .collect();
-            let inner = self.scopes.push(scope, variables, false);
-            self.try_visit(&DataExpressionRef::from(Term::copy(clause).arg(0)), inner)?;
-        }
+                    let variables = declarations
+                        .iter()
+                        .map(|declaration| DataVariable::from(declaration.arg(0).protect()))
+                        .collect();
+                    let inner = self.scopes.push(scope, variables, false);
+                    self.try_visit(&DataExpressionRef::from(Term::copy(clause).arg(0)), inner)?;
+                }
+                Step::Prune
+            }
+        };
 
-        Ok(ControlFlow::Continue(Step::Prune))
+        Ok(ControlFlow::Continue(step))
     }
 }
 

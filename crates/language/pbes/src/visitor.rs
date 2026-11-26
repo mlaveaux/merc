@@ -16,21 +16,22 @@ use crate::PropositionalVariableInstantiationRef;
 
 /// A top-down traversal over PBES expressions that threads a context down the expression.
 ///
-/// There is one method per [PbesKind], so a visitor only overrides the kinds it cares about and
-/// the remaining ones keep descending. Every method returns a [Visit], so a traversal that has
-/// found what it was looking for stops without walking the rest of the expression, and
-/// subexpressions that cannot contribute are skipped with [Step::Prune]. The context is passed
-/// from a node to its operands, which lets a visitor track where it is without maintaining a
-/// stack of its own.
+/// A visitor implements [PbesExpressionVisitor::visit_node], which is called with the [PbesKind]
+/// of every node and matches on the kinds it cares about; the remaining ones keep descending by
+/// returning [Step::Into]. Every call returns a [Visit], so a traversal that has found what it
+/// was looking for stops without walking the rest of the expression, and subexpressions that
+/// cannot contribute are skipped with [Step::Prune]. The context is passed from a node to its
+/// operands, which lets a visitor track where it is without maintaining a stack of its own.
 ///
 /// Expressions are maximally shared, so the same subexpression is typically reachable along many
 /// paths. A visitor whose work per node is not trivial should remember the nodes it has seen and
 /// prune the repeats, or compute its result with [fold_pbes_expr] instead.
 ///
-/// The traversal only inspects expressions; [Step::Replace] is uninhabited here. Data expressions
-/// are leaves: use a `merc_data::DataExpressionVisitor` from [PbesExpressionVisitor::visit_data]
-/// to look inside them. The arguments of an instantiation are not visited either.
-pub trait PbesExpressionVisitor {
+/// The traversal only inspects expressions; [Step::Replace] is uninhabited here. Constants, data
+/// expressions and instantiations are leaves, so the [Step] returned for them is ignored: use a
+/// `merc_data::DataExpressionVisitor` on [PbesKind::Data] to look inside a data expression. The
+/// arguments of an instantiation are not visited either.
+pub trait PbesExpressionVisitor<'a> {
     /// Threaded from a node to its operands.
     type Context: Copy;
 
@@ -39,110 +40,27 @@ pub trait PbesExpressionVisitor {
 
     type Error;
 
-    /// The returned [Step] is ignored, since a constant has no operands.
-    fn visit_constant(
+    /// Called on every node that is reached, before its operands.
+    fn visit_node(
         &mut self,
-        _value: bool,
+        kind: &PbesKind<'a>,
         context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
+    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
 
-    /// The returned [Step] is ignored, since a data expression is a leaf of the PBES expression.
-    fn visit_data(
-        &mut self,
-        _expr: &DataExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    /// The returned [Step] is ignored, since an instantiation has no PBES operands.
-    fn visit_instantiation(
-        &mut self,
-        _instantiation: &PropositionalVariableInstantiationRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    fn visit_not(
-        &mut self,
-        _body: &PbesExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    fn visit_and(
-        &mut self,
-        _lhs: &PbesExpressionRef<'_>,
-        _rhs: &PbesExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    fn visit_or(
-        &mut self,
-        _lhs: &PbesExpressionRef<'_>,
-        _rhs: &PbesExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    fn visit_imp(
-        &mut self,
-        _lhs: &PbesExpressionRef<'_>,
-        _rhs: &PbesExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    fn visit_forall(
-        &mut self,
-        _variables: &ATermList<DataVariable>,
-        _body: &PbesExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    fn visit_exists(
-        &mut self,
-        _variables: &ATermList<DataVariable>,
-        _body: &PbesExpressionRef<'_>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error> {
-        Ok(ControlFlow::Continue(Step::Into(context)))
-    }
-
-    /// Visits `expr` and, unless a visit method breaks or prunes, its operands, left to right.
+    /// Visits `expr` and, unless [PbesExpressionVisitor::visit_node] breaks or prunes, its
+    /// operands, left to right.
     fn try_visit(
         &mut self,
-        expr: &PbesExpressionRef<'_>,
+        expr: &PbesExpressionRef<'a>,
         context: Self::Context,
     ) -> Result<Option<Self::Break>, Self::Error> {
-        traverse(expr, context, |_expr, kind, context| match kind {
-            PbesKind::True => self.visit_constant(true, context),
-            PbesKind::False => self.visit_constant(false, context),
-            PbesKind::Data(data) => self.visit_data(data, context),
-            PbesKind::Instantiation(instantiation) => self.visit_instantiation(instantiation, context),
-            PbesKind::Not(body) => self.visit_not(body, context),
-            PbesKind::And(lhs, rhs) => self.visit_and(lhs, rhs, context),
-            PbesKind::Or(lhs, rhs) => self.visit_or(lhs, rhs, context),
-            PbesKind::Imp(lhs, rhs) => self.visit_imp(lhs, rhs, context),
-            PbesKind::Forall(variables, body) => self.visit_forall(variables, body, context),
-            PbesKind::Exists(variables, body) => self.visit_exists(variables, body, context),
-        })
+        traverse(expr, context, |_expr, kind, context| self.visit_node(kind, context))
     }
 
     /// See [PbesExpressionVisitor::try_visit], for visitors that cannot fail.
-    fn visit(&mut self, expr: &PbesExpressionRef<'_>, context: Self::Context) -> Option<Self::Break>
+    fn visit(&mut self, expr: &PbesExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
     where
-        Self: PbesExpressionVisitor<Error = Infallible>,
+        Self: PbesExpressionVisitor<'a, Error = Infallible>,
     {
         match self.try_visit(expr, context) {
             Ok(result) => result,
@@ -297,8 +215,8 @@ mod tests {
     use crate::PbesExpressionRef;
     use crate::PbesExpressionVisitor;
     use crate::PbesFold;
+    use crate::PbesKind;
     use crate::PropositionalVariableInstantiation;
-    use crate::PropositionalVariableInstantiationRef;
     use crate::fold_pbes_expr;
     use crate::visit_pbes_expr;
 
@@ -320,17 +238,15 @@ mod tests {
         names: Vec<String>,
     }
 
-    impl PbesExpressionVisitor for InstantiationNames {
+    impl<'a> PbesExpressionVisitor<'a> for InstantiationNames {
         type Context = ();
         type Break = Infallible;
         type Error = Infallible;
 
-        fn visit_instantiation(
-            &mut self,
-            instantiation: &PropositionalVariableInstantiationRef<'_>,
-            context: (),
-        ) -> Visit<Infallible, (), Infallible, Infallible> {
-            self.names.push(instantiation.name().value().to_string());
+        fn visit_node(&mut self, kind: &PbesKind<'a>, context: ()) -> Visit<Infallible, (), Infallible, Infallible> {
+            if let PbesKind::Instantiation(instantiation) = kind {
+                self.names.push(instantiation.name().value().to_string());
+            }
             Ok(ControlFlow::Continue(Step::Into(context)))
         }
     }

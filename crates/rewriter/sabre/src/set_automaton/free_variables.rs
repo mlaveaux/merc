@@ -2,12 +2,11 @@ use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use ahash::HashSet;
-use merc_data::DataAbstractionRef;
 use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
 use merc_data::DataExpressionVisitor;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
-use merc_data::DataWhereClauseRef;
 use merc_utilities::Step;
 use merc_utilities::Visit;
 
@@ -48,42 +47,39 @@ pub(crate) fn free_variables(expr: &DataExpression) -> impl Iterator<Item = Data
         type Break = Infallible;
         type Error = Infallible;
 
-        fn visit_variable(
+        fn visit_node(
             &mut self,
-            variable: &DataVariableRef<'a>,
-            scope: Option<usize>,
-        ) -> Visit<Infallible, Option<usize>, Infallible, Infallible> {
-            if !self.is_bound(variable, scope) && self.seen.insert(variable.protect()) {
-                self.free.push(variable.protect());
-            }
-            Ok(ControlFlow::Continue(Step::Into(scope)))
-        }
-
-        fn visit_binder(
-            &mut self,
-            binder: &DataAbstractionRef<'a>,
+            kind: &DataExpressionKind<'a>,
             mut scope: Option<usize>,
         ) -> Visit<Infallible, Option<usize>, Infallible, Infallible> {
-            for variable in binder.variables() {
-                scope = self.bind(variable, scope);
+            match kind {
+                DataExpressionKind::Variable(variable) => {
+                    if !self.is_bound(variable, scope) && self.seen.insert(variable.protect()) {
+                        self.free.push(variable.protect());
+                    }
+                }
+                DataExpressionKind::Abstraction(binder) => {
+                    for variable in binder.variables() {
+                        scope = self.bind(variable, scope);
+                    }
+                }
+                DataExpressionKind::WhereClause(clause) => {
+                    // The declared values are in the enclosing scope, only the body is in the
+                    // scope of the declared variables, so the two are visited here with different
+                    // contexts.
+                    let mut body_scope = scope;
+                    for declaration in clause.declarations() {
+                        self.visit(&declaration.expression(), scope);
+                        body_scope = self.bind(declaration.variable().protect(), body_scope);
+                    }
+                    self.visit(&clause.body(), body_scope);
+                    return Ok(ControlFlow::Continue(Step::Prune));
+                }
+                DataExpressionKind::FunctionSymbol(_)
+                | DataExpressionKind::Application(_)
+                | DataExpressionKind::MachineNumber(_) => {}
             }
             Ok(ControlFlow::Continue(Step::Into(scope)))
-        }
-
-        fn visit_where_clause(
-            &mut self,
-            clause: &DataWhereClauseRef<'a>,
-            scope: Option<usize>,
-        ) -> Visit<Infallible, Option<usize>, Infallible, Infallible> {
-            // The declared values are in the enclosing scope, only the body is in the scope of
-            // the declared variables, so the two are visited here with different contexts.
-            let mut body_scope = scope;
-            for declaration in clause.declarations() {
-                self.visit(&declaration.expression(), scope);
-                body_scope = self.bind(declaration.variable().protect(), body_scope);
-            }
-            self.visit(&clause.body(), body_scope);
-            Ok(ControlFlow::Continue(Step::Prune))
         }
     }
 

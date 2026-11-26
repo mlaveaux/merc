@@ -114,21 +114,11 @@ mod inner {
             }
         }
 
-        /// Returns the data sub-expressions of a data expression.
-        ///     - function symbol                  f -> []
-        ///     - variable                         x -> []
-        ///     - machine number                   n -> []
-        ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
-        ///
-        /// # Panics
-        ///
-        /// Panics for binders and where clauses, which have structured sub-terms that do not
-        /// map cleanly to a flat argument list.
+        /// Returns the data sub-expressions of a data expression, see
+        /// [DataExpressionKind::data_arguments].
         #[merc_ignore]
         pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'_>> + use<'_> {
-            let skip = data_argument_skip_count(&self.kind())
-                .unwrap_or_else(|| panic!("data_arguments is not defined for binders and where clauses: {self}"));
-            self.term.arguments().skip(skip).map(|t| t.into())
+            self.kind().data_arguments()
         }
 
         /// Creates a closed [DataExpression] from a string, i.e., has no free variables.
@@ -745,19 +735,40 @@ pub enum DataExpressionKind<'a> {
     WhereClause(DataWhereClauseRef<'a>),
 }
 
-/// Returns the number of leading `ATerm` arguments that are *not* data sub-expressions and
-/// must therefore be skipped by `data_arguments`, or `None` for binders/where clauses which
-/// have no flat argument list.
-///
-///   - application `f(t_0, ..., t_n)` -> skip 1 (the head function symbol)
-///   - function symbol / variable     -> skip 2 (name and sort)
-///   - machine number                 -> skip 0 (int terms carry no `ATerm` children)
-fn data_argument_skip_count(kind: &DataExpressionKind<'_>) -> Option<usize> {
-    match kind {
-        DataExpressionKind::Application(_) => Some(1),
-        DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::Variable(_) => Some(2),
-        DataExpressionKind::MachineNumber(_) => Some(0),
-        DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => None,
+impl<'a> DataExpressionKind<'a> {
+    /// Returns the data sub-expressions of the classified expression.
+    ///     - function symbol                  f -> []
+    ///     - variable                         x -> []
+    ///     - machine number                   n -> []
+    ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
+    ///
+    /// This is the only implementation of `data_arguments`: a traversal that already has the
+    /// kind calls it directly, so that the expression is not classified a second time.
+    ///
+    /// # Panics
+    ///
+    /// Panics for binders and where clauses, which have structured sub-terms that do not
+    /// map cleanly to a flat argument list.
+    pub fn data_arguments(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = DataExpressionRef<'a>> + ExactSizeIterator + use<'a> {
+        // Skips the leading `ATerm` arguments that are not data sub-expressions.
+        let (arguments, skip) = match self {
+            // The name and sort.
+            DataExpressionKind::Variable(variable) => (variable.arguments(), 2),
+            DataExpressionKind::FunctionSymbol(symbol) => (symbol.arguments(), 2),
+            // The head symbol.
+            DataExpressionKind::Application(application) => (application.arguments(), 1),
+            // Int terms carry no `ATerm` arguments.
+            DataExpressionKind::MachineNumber(number) => (number.arguments(), 0),
+            DataExpressionKind::Abstraction(abstraction) => {
+                panic!("data_arguments is not defined for binders: {abstraction}")
+            }
+            DataExpressionKind::WhereClause(clause) => {
+                panic!("data_arguments is not defined for where clauses: {clause}")
+            }
+        };
+        arguments.skip(skip).map(|t| t.into())
     }
 }
 
@@ -796,10 +807,10 @@ impl<'a> DataExpressionRef<'a> {
         construct(term)
     }
 
+    /// Returns the data sub-expressions of a data expression, see
+    /// [DataExpressionKind::data_arguments].
     pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'a>> + use<'a> {
-        let skip = data_argument_skip_count(&self.kind())
-            .unwrap_or_else(|| panic!("data_arguments is not defined for binders and where clauses: {self}"));
-        self.term.arguments().skip(skip).map(|t| t.into())
+        self.kind().data_arguments()
     }
 
     /// Returns the ith argument of a data application.
