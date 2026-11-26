@@ -107,6 +107,7 @@ smallvec = "1.16"
 thiserror = "2.0"
 toml = "1.1"
 winapi = { version = "0.3", features = ["consoleapi", "wincon"] }
+winresource = { version = "0.1", default-features = false }
 
 # Used for the compiling rewriter
 libloading = "0.9"

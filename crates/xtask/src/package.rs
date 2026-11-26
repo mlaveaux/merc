@@ -33,6 +33,8 @@ const MSI_UPGRADE_CODE: &str = "B6D80BFA-73EA-40DF-A65B-081294691553";
 const CONTROL_TEMPLATE: &str = include_str!("../data/control");
 /// Template for the WiX source file used to build the `.msi`.
 const WXS_TEMPLATE: &str = include_str!("../data/merc.wxs");
+/// The merc icon, also embedded in the Windows executables by `merc_tools::build`.
+const ICON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tools/data/merc.ico");
 
 /// The tools built from the root workspace.
 pub(crate) const CORE_TOOLS: &[&str] = &["merc-lts", "merc-rewrite", "merc-vpg", "merc-sym"];
@@ -129,6 +131,12 @@ pub(crate) fn package(mcrl2: bool, gui: bool, installers: &[Installer]) -> Resul
             let value = env::var(flags).map_or_else(|_| "-g1".to_string(), |value| format!("{value} -g1"));
             build = build.env(flags, value);
         }
+    }
+
+    // Released executables must carry the icon, see `merc_tools::build`. Without this a missing
+    // resource compiler only gives a warning.
+    if cfg!(windows) {
+        build = build.env("MERC_REQUIRE_RESOURCES", "1");
     }
 
     // Build all workspaces in release mode
@@ -503,6 +511,7 @@ fn render_msi_source(contents: &PackageContents, license_rtf: &str) -> Result<St
             gui: gui,
             ltsgraph: ltsgraph,
             license_rtf: xml_escape(license_rtf),
+            icon: xml_escape(ICON),
         },
     )
 }

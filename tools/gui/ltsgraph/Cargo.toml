@@ -24,4 +24,5 @@ tokio.workspace = true
 wgpu.workspace = true
 
 [build-dependencies]
+merc_tools.workspace = true
 slint-build.workspace = true

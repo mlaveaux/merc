@@ -15,9 +15,12 @@ clap.workspace = true
 env_logger.workspace = true
 log.workspace = true
 
-# Only used by the Windows console helpers in `console.rs`.
+# winapi is only used by the Windows console helpers in `console.rs`, winresource by `build.rs`. The
+# latter is only used from build scripts, which run on the host, so icons are only embedded for
+# native Windows builds. When cross-compiling to Windows they are skipped with a warning.
 [target.'cfg(windows)'.dependencies]
 winapi.workspace = true
+winresource.workspace = true
 
 [lints]
 workspace = true

@@ -4,6 +4,10 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- The icon shown in Apps & features. -->
+    <Icon Id="MercIcon" SourceFile="{{ icon }}" />
+    <Property Id="ARPPRODUCTICON" Value="MercIcon" />
+
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="{{ name }}" />
     </StandardDirectory>

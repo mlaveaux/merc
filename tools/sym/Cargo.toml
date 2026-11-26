@@ -26,5 +26,8 @@ oxidd.workspace = true
 rustc-hash.workspace = true
 which.workspace = true
 
+[build-dependencies]
+merc_tools.workspace = true
+
 [lints]
 workspace = true

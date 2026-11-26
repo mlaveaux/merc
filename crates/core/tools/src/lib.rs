@@ -1,3 +1,4 @@
+pub mod build;
 mod console;
 mod format_key_values;
 mod report;

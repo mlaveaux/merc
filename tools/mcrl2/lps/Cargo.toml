@@ -28,3 +28,6 @@ oxidd.workspace = true
 clap.workspace = true
 env_logger.workspace = true
 log.workspace = true
+
+[build-dependencies]
+merc_tools.workspace = true
