@@ -12,9 +12,9 @@ mod well_typed;
 
 pub(crate) use pbes_expression::fmt_variables;
 
+pub use counter_example::CounterExampleKind;
 pub use counter_example::counter_example_index;
-pub use counter_example::is_counter_example_name;
-pub use counter_example::is_counter_example_positive;
+pub use counter_example::has_counter_example_information;
 pub use equation_system::EquationSystem;
 pub use equation_system::ExprNode;
 pub use equation_system::ExprNodeMut;
