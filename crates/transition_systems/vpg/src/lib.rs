@@ -38,6 +38,7 @@ pub use parity_games::Player;
 pub use parity_games::PlayerVec;
 pub use parity_games::Priority;
 pub use parity_games::VertexIndex;
+pub use parity_games::VertexLabels;
 pub use parity_games::VpgDot;
 pub use parity_games::guess_format_from_extension;
 pub use parity_games::make_vpg_total;

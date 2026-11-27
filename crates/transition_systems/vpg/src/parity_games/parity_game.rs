@@ -11,6 +11,7 @@ use merc_utilities::TagIndex;
 
 use crate::Player;
 use crate::PlayerVec;
+use crate::VertexLabels;
 
 /// A strong type for the vertices.
 pub struct VertexTag;
@@ -35,7 +36,10 @@ pub type Priority = TagIndex<usize, PriorityTag>;
 /// [`PlayerVec`]), and priorities, offsets and edge targets byte compressed,
 /// which for the small priority and vertex-count ranges that games in practice
 /// have means far fewer than the eight bytes a `usize` normally costs.
-pub struct ParityGame {
+///
+/// Optionally, every vertex carries a label stored in `S`, see
+/// [VertexLabels]; by default there are none.
+pub struct ParityGame<S = ()> {
     /// Stores the owner of every vertex.
     owner: PlayerVec,
 
@@ -47,6 +51,9 @@ pub struct ParityGame {
     edges_to: ByteCompressedVec<VertexIndex>,
 
     initial_vertex: VertexIndex,
+
+    /// The labels of the vertices, if any.
+    vertex_labels: S,
 }
 
 impl ParityGame {
@@ -186,11 +193,49 @@ impl ParityGame {
             vertices: compressed_vertices,
             edges_to,
             initial_vertex,
+            vertex_labels: (),
         };
         result.assert_consistent();
         result
     }
+}
 
+impl<S: VertexLabels> ParityGame<S> {
+    /// Consumes the game and replaces its vertex labels by `vertex_labels`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `vertex_labels` is neither empty nor has a label for every vertex.
+    pub fn with_vertex_labels<T: VertexLabels>(self, vertex_labels: T) -> ParityGame<T> {
+        assert!(
+            vertex_labels.is_empty() || vertex_labels.len() == self.num_of_vertices(),
+            "Expected a label for each of the {} vertices, but got {}",
+            self.num_of_vertices(),
+            vertex_labels.len()
+        );
+        
+        ParityGame {
+            owner: self.owner,
+            priority: self.priority,
+            vertices: self.vertices,
+            edges_to: self.edges_to,
+            initial_vertex: self.initial_vertex,
+            vertex_labels,
+        }
+    }
+
+    /// Returns the label of the given vertex, or `None` if the game has no vertex labels.
+    pub fn vertex_label(&self, vertex: VertexIndex) -> Option<S::Label<'_>> {
+        self.vertex_labels.get(vertex)
+    }
+
+    /// Returns the storage of the vertex labels.
+    pub fn vertex_labels(&self) -> &S {
+        &self.vertex_labels
+    }
+}
+
+impl<S> ParityGame<S> {
     /// Returns the vertices array.
     pub(crate) fn vertices(&self) -> &ByteCompressedVec<usize> {
         &self.vertices
@@ -242,7 +287,7 @@ impl ParityGame {
     }
 }
 
-impl PG for ParityGame {
+impl<S> PG for ParityGame<S> {
     type Label = ();
 
     fn initial_vertex(&self) -> VertexIndex {
@@ -286,7 +331,7 @@ impl PG for ParityGame {
     }
 }
 
-impl fmt::Debug for ParityGame {
+impl<S> fmt::Debug for ParityGame<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "ParityGame {{")?;
         writeln!(f, "  num_vertices: {},", self.num_of_vertices())?;

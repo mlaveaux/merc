@@ -13,6 +13,7 @@ mod solitaire_game;
 mod variability_make_total;
 mod variability_parity_game;
 mod variability_predecessors;
+mod vertex_labels;
 
 pub use display_dot::*;
 pub use io::*;
@@ -27,3 +28,4 @@ pub use solitaire_game::*;
 pub use variability_make_total::*;
 pub use variability_parity_game::*;
 pub use variability_predecessors::*;
+pub use vertex_labels::*;
