@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "merc_tools"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "clap",
  "env_logger",
