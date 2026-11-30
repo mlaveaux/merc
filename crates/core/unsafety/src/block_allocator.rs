@@ -748,9 +748,8 @@ mod tests {
     use std::ptr::NonNull;
     use std::sync::Arc;
 
-    use rand::RngExt;
-
     use merc_utilities::random_test;
+    use rand::RngExt;
 
     use super::BlockAllocator;
     use super::BlockAllocatorSafe;
@@ -764,13 +763,13 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     fn test_block_allocator() {
         random_test(100, |rng| {
-            let mut allocator: BlockAllocator<usize, 32> = BlockAllocator::new();
+            let mut allocator: BlockAllocator<Value, 32> = BlockAllocator::new();
 
             // Allocate 1000 elements and keep track of ptr to value mapping.
-            let mut allocated: Vec<(NonNull<usize>, usize)> = Vec::new();
+            let mut allocated: Vec<(NonNull<Value>, Value)> = Vec::new();
             for _ in 0..1000 {
                 let ptr = allocator.allocate_object().unwrap();
-                let value: usize = rng.random_range(0..=usize::MAX - 1);
+                let value = Value(rng.random_range(0..=usize::MAX - 1));
                 // SAFETY: `ptr` was just returned by `allocate_object` and
                 // points to a freshly-allocated, uninitialized slot exclusively
                 // owned by this test until deallocated.
@@ -782,9 +781,11 @@ mod tests {
 
             // Deallocate a random subset and keep track of which entries remain live.
             let mut remaining = Vec::new();
+            let mut deallocated = 0;
             for (ptr, value) in allocated {
                 if rng.random_bool(0.5) {
                     allocator.deallocate_object(ptr);
+                    deallocated += 1;
                 } else {
                     remaining.push((ptr, value));
                 }
@@ -799,12 +800,13 @@ mod tests {
                 }
             }
 
-            let (removed, free_size) = allocator.remove_free_blocks();
-            println!("{removed} removed, {free_size} free");
+            let (_removed, free_size) = allocator.remove_free_blocks();
+            assert_eq!(free_size, deallocated, "every deallocated object was on a free list");
 
             for _ in 0..500 {
                 let ptr = allocator.allocate_object().unwrap();
-                let value: usize = rng.random_range(0..=usize::MAX - 1);
+                assert!(remaining.iter().all(|(live_ptr, _)| *live_ptr != ptr));
+                let value = Value(rng.random_range(0..=usize::MAX - 1));
                 // SAFETY: `ptr` was just returned by `allocate_object` and
                 // points to a freshly-allocated, uninitialized slot exclusively
                 // owned by this test until deallocated.
@@ -827,20 +829,20 @@ mod tests {
 
     #[test]
     fn test_released_objects_are_reclaimed() {
-        let mut allocator: BlockAllocator<usize, 8> = BlockAllocator::new();
+        let mut allocator: BlockAllocator<Value, 8> = BlockAllocator::new();
 
         let mut live = Vec::new();
         for value in 0..64 {
             let ptr = allocator.allocate_object().unwrap();
             // SAFETY: `ptr` was just returned by `allocate_object` and is owned by this test.
-            unsafe { ptr.as_ptr().write(value) };
+            unsafe { ptr.as_ptr().write(Value(value)) };
 
             // Free every block's first half in either way, and keep its second half.
             match value % 8 {
                 // SAFETY: `ptr` was just allocated and is not used afterwards.
                 0..2 => unsafe { allocator.release_object(ptr) },
                 2..4 => allocator.deallocate_object(ptr),
-                _ => live.push((ptr, value)),
+                _ => live.push((ptr, Value(value))),
             }
         }
 
@@ -852,8 +854,8 @@ mod tests {
             let ptr = allocator.allocate_object().unwrap();
             assert!(live.iter().all(|(live_ptr, _)| *live_ptr != ptr));
             // SAFETY: `ptr` was just returned by `allocate_object` and is owned by this test.
-            unsafe { ptr.as_ptr().write(value) };
-            live.push((ptr, value));
+            unsafe { ptr.as_ptr().write(Value(value)) };
+            live.push((ptr, Value(value)));
         }
 
         for (ptr, expected) in &live {
@@ -873,7 +875,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "released twice")]
     fn test_double_release_is_detected() {
-        let allocator: BlockAllocator<usize, 8> = BlockAllocator::new();
+        let allocator: BlockAllocator<Value, 8> = BlockAllocator::new();
         let ptr = allocator.allocate_object().unwrap();
         // SAFETY: The first release is valid; the second violates the contract on purpose to
         // check that the debug assertion catches it before anything is written.
@@ -883,39 +885,42 @@ mod tests {
         }
     }
 
+    /// Threads allocate concurrently, each writing values unique to itself, so an object handed
+    /// out to two threads at once shows up as a wrong value.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_block_allocator_parallel_freelist() {
         let block_allocator = Arc::new(BlockAllocator::<u32, 32>::new());
 
-        let threads: Vec<_> = (0..=2)
-            .map(|_| {
+        let threads: Vec<_> = (0..3u32)
+            .map(|thread| {
                 let block_allocator = block_allocator.clone();
 
                 std::thread::spawn(move || {
-                    // Not sure if this could actually trigger the ABA problem,
-                    // but this is only used to detect data races.
-                    let mut ptrs = Vec::new();
-                    for _ in 0..100 {
-                        let ptr = block_allocator.allocate_object().unwrap();
-                        // SAFETY: `ptr` was just returned by `allocate_object`
-                        // and points to a freshly-allocated, uninitialized
-                        // slot exclusively owned by this thread until
-                        // deallocated.
-                        unsafe {
-                            ptr.as_ptr().write(42);
+                    for round in 0..10u32 {
+                        let mut ptrs = Vec::new();
+                        for i in 0..100u32 {
+                            let value = thread * 1_000_000 + round * 1000 + i;
+                            let ptr = block_allocator.allocate_object().unwrap();
+                            // SAFETY: `ptr` was just returned by `allocate_object`
+                            // and points to a freshly-allocated, uninitialized
+                            // slot exclusively owned by this thread until
+                            // deallocated.
+                            unsafe {
+                                ptr.as_ptr().write(value);
+                            }
+                            ptrs.push((ptr, value));
                         }
-                        ptrs.push(ptr);
-                    }
 
-                    for ptr in ptrs {
-                        // SAFETY: `ptr` was not yet deallocated, so it still
-                        // points to a live, initialized slot owned by this
-                        // thread.
-                        unsafe {
-                            assert_eq!(*ptr.as_ref(), 42);
+                        for (ptr, value) in ptrs {
+                            // SAFETY: `ptr` was not yet deallocated, so it still
+                            // points to a live, initialized slot owned by this
+                            // thread.
+                            unsafe {
+                                assert_eq!(*ptr.as_ref(), value);
+                            }
+                            block_allocator.deallocate_object(ptr);
                         }
-                        block_allocator.deallocate_object(ptr);
                     }
                 })
             })
@@ -925,4 +930,12 @@ mod tests {
             thread.join().unwrap();
         }
     }
+
+    /// A value stored in the block allocator in these tests.
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    struct Value(usize);
+
+    // SAFETY: `Value` is a single fully initialized `usize`, and the tests never store the sentinel
+    // `usize::MAX` in it.
+    unsafe impl BlockAllocatorSafe for Value {}
 }

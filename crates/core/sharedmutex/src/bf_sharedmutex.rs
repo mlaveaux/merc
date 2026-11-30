@@ -533,16 +533,16 @@ unsafe impl<T: Send + Sync> Sync for GlobalBfSharedMutex<T> {}
 
 #[cfg(test)]
 mod tests {
-    use std::hint::black_box;
-
-    use rand::RngExt;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     use merc_utilities::random_test_threads;
     use merc_utilities::test_threads;
+    use rand::RngExt;
 
     use super::BfSharedMutex;
 
-    // These are just simple tests.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_random_bf_shared_mutex_exclusive() {
@@ -563,10 +563,12 @@ mod tests {
         assert_eq!(*shared_number.write().unwrap(), num_threads * num_iterations * 5 + 5);
     }
 
+    /// Readers must only observe fully pushed elements, and no push may be lost.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_random_bf_shared_mutex() {
         let shared_vector = BfSharedMutex::new(vec![]);
+        let num_pushes = Arc::new(AtomicUsize::new(0));
 
         let num_threads = 20;
         let num_iterations = 5000;
@@ -574,21 +576,24 @@ mod tests {
         random_test_threads(
             num_iterations,
             num_threads,
-            || shared_vector.clone(),
-            |rng, shared_vector| {
+            || (shared_vector.clone(), num_pushes.clone()),
+            |rng, (shared_vector, num_pushes)| {
                 if rng.random_bool(0.95) {
                     // Read a random index.
                     let read = shared_vector.read().unwrap();
                     if !read.is_empty() {
                         let index = rng.random_range(0..read.len());
-                        assert_eq!(*black_box(&read[index]), 5);
+                        assert_eq!(read[index], 5);
                     }
                 } else {
                     // Add a new vector element.
                     shared_vector.write().unwrap().push(5);
+                    num_pushes.fetch_add(1, Ordering::Relaxed);
                 }
             },
         );
+
+        assert_eq!(shared_vector.read().unwrap().len(), num_pushes.load(Ordering::Relaxed));
     }
 
     /// A `try_write` that observes the inner registration mutex already locked must report

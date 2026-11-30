@@ -337,11 +337,18 @@ mod tests {
         assert_eq!(*read, 100);
     }
 
+    /// A lock made with `from_mutex` shares its data with the other clones of that mutex.
     #[test]
     fn test_from_mutex() {
         let mutex = BfSharedMutex::new(100);
-        let lock = RecursiveLock::from_mutex(mutex);
+        let lock = RecursiveLock::from_mutex(mutex.clone());
         assert_eq!(*lock.read().unwrap(), 100);
+
+        *mutex.write().unwrap() = 7;
+        assert_eq!(*lock.read().unwrap(), 7);
+
+        lock.write().unwrap().with_mut(|v| *v = 8);
+        assert_eq!(*mutex.read().unwrap(), 8);
     }
 
     #[test]
@@ -352,30 +359,39 @@ mod tests {
         assert_eq!(lock.recursive_depth.get(), 1);
     }
 
+    /// Nested recursive reads track their depth and release the underlying read lock only when
+    /// the outermost guard drops.
     #[test]
     fn test_nested_recursive_reads() {
         let lock = RecursiveLock::new(42);
 
         let guard1 = lock.read_recursive().unwrap();
         assert_eq!(*guard1, 42);
-        assert_eq!(lock.recursive_depth.get(), 1);
+        assert_eq!(guard1.read_depth(), 1);
+        assert!(lock.is_locked());
 
         let guard2 = lock.read_recursive().unwrap();
         assert_eq!(*guard2, 42);
-        assert_eq!(lock.recursive_depth.get(), 2);
+        assert_eq!(guard2.read_depth(), 2);
 
         let guard3 = lock.read_recursive().unwrap();
         assert_eq!(*guard3, 42);
-        assert_eq!(lock.recursive_depth.get(), 3);
+        assert_eq!(guard3.read_depth(), 3);
 
         drop(guard3);
-        assert_eq!(lock.recursive_depth.get(), 2);
+        assert_eq!(guard2.read_depth(), 2);
+        assert!(lock.is_locked());
 
         drop(guard2);
-        assert_eq!(lock.recursive_depth.get(), 1);
+        assert_eq!(guard1.read_depth(), 1);
+        assert!(lock.is_locked());
 
         drop(guard1);
-        assert_eq!(lock.recursive_depth.get(), 0);
+        assert!(!lock.is_locked());
+
+        // The read section has ended, so writing is allowed again.
+        lock.write().unwrap().with_mut(|v| *v = 43);
+        assert_eq!(*lock.read().unwrap(), 43);
     }
 
     #[test]
@@ -494,40 +510,40 @@ mod tests {
     }
 
     #[test]
-    fn test_both_counters() {
+    fn test_call_counters() {
         let lock = RecursiveLock::new(42);
 
-        // Initially, both counters should be 0
         assert_eq!(lock.write_call_count(), 0);
         assert_eq!(lock.read_recursive_call_count(), 0);
 
-        // Call write and check counters
         {
             let _guard = lock.write().unwrap();
             assert_eq!(lock.write_call_count(), 1);
             assert_eq!(lock.read_recursive_call_count(), 0);
         }
 
-        // Call read_recursive and check counters
         {
             let _guard = lock.read_recursive().unwrap();
             assert_eq!(lock.write_call_count(), 1);
             assert_eq!(lock.read_recursive_call_count(), 1);
         }
 
-        // Call write again
         {
             let _guard = lock.write().unwrap();
             assert_eq!(lock.write_call_count(), 2);
             assert_eq!(lock.read_recursive_call_count(), 1);
         }
 
-        // Call read_recursive multiple times
+        // Nested recursive reads each count as a call.
         {
             let _guard1 = lock.read_recursive().unwrap();
             let _guard2 = lock.read_recursive().unwrap();
             assert_eq!(lock.write_call_count(), 2);
             assert_eq!(lock.read_recursive_call_count(), 3);
         }
+
+        // Plain reads are not counted.
+        drop(lock.read().unwrap());
+        assert_eq!(lock.read_recursive_call_count(), 3);
     }
 }

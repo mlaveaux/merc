@@ -338,95 +338,6 @@ impl<'a, T> IntoIterator for &'a ProtectionSet<T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use rand::RngExt;
-
-    use merc_utilities::random_test;
-    use merc_utilities::test_logger;
-
-    use super::ProtectionIndex;
-    use super::ProtectionSet;
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn test_random_protection_set() {
-        random_test(100, |rng| {
-            let mut protection_set = ProtectionSet::<usize>::new();
-
-            // Protect a number of indices and record their roots.
-            let mut indices: Vec<ProtectionIndex> = Vec::new();
-
-            for _ in 0..5000 {
-                indices.push(protection_set.protect(rng.random_range(0..1000)));
-            }
-
-            // Unprotect a number of roots.
-            for index in 0..2500 {
-                assert!(protection_set[indices[index]] <= 1000);
-                // SAFETY: each recorded index is protected exactly once and is
-                // unprotected only here, so there is no double-unprotect.
-                unsafe {
-                    protection_set.unprotect(indices[index]);
-                }
-                indices.remove(index);
-            }
-
-            // Protect more to test the freelist
-            for _ in 0..1000 {
-                indices.push(protection_set.protect(rng.random_range(0..1000)));
-            }
-
-            for index in &indices {
-                assert!(
-                    protection_set.contains_root(*index),
-                    "All indices that are not unprotected should occur in the protection set"
-                );
-            }
-
-            assert_eq!(
-                protection_set.iter().count(),
-                6000 - 2500,
-                "This is the number of roots remaining"
-            );
-            assert_eq!(protection_set.number_of_insertions(), 6000);
-            assert!(protection_set.maximum_size() >= 5000);
-            assert!(!protection_set.is_empty());
-        });
-    }
-
-    #[test]
-    fn test_protection_set_basic() {
-        test_logger();
-
-        let mut set = ProtectionSet::<String>::new();
-
-        // Protect some values
-        let idx1 = set.protect(String::from("value1"));
-        let idx2 = set.protect(String::from("value2"));
-
-        // Verify contains_root works
-        assert!(set.contains_root(idx1));
-        assert!(set.contains_root(idx2));
-
-        // Test indexing
-        assert_eq!(set[idx1], "value1");
-        assert_eq!(set[idx2], "value2");
-
-        // Test unprotect
-        // SAFETY: `idx1` is currently protected and is unprotected only once.
-        unsafe {
-            set.unprotect(idx1);
-        }
-        assert!(!set.contains_root(idx1));
-        assert!(set.contains_root(idx2));
-
-        // Re-use freed slot
-        let idx3 = set.protect(String::from("value3"));
-        assert_eq!(set[idx3], "value3");
-    }
-}
-
 #[cfg(kani)]
 mod verification {
     use super::*;
@@ -506,5 +417,97 @@ mod verification {
         assert!(ps.contains_root(i2));
         assert!(!ps.contains_root(i1));
         assert_eq!(ps[i2], v2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use merc_utilities::random_test;
+    use rand::RngExt;
+
+    use super::ProtectionIndex;
+    use super::ProtectionSet;
+
+    /// Protects and unprotects random values, checking against a model of the live roots that
+    /// every live index resolves to its own value, and that freed slots are reused without
+    /// disturbing live ones.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_random_protection_set() {
+        random_test(100, |rng| {
+            let mut protection_set = ProtectionSet::<usize>::new();
+            let mut live: Vec<(ProtectionIndex, usize)> = Vec::new();
+
+            for _ in 0..5000 {
+                let value = rng.random_range(0..1000);
+                live.push((protection_set.protect(value), value));
+            }
+
+            // Unprotect a random half of the roots.
+            for _ in 0..2500 {
+                let (index, value) = live.swap_remove(rng.random_range(0..live.len()));
+                assert_eq!(protection_set[index], value);
+                // SAFETY: each recorded index is protected exactly once and removed from `live`
+                // here, so it is never unprotected twice.
+                unsafe {
+                    protection_set.unprotect(index);
+                }
+            }
+
+            // Protect more to reuse the freed slots.
+            for _ in 0..1000 {
+                let value = rng.random_range(0..1000);
+                live.push((protection_set.protect(value), value));
+            }
+
+            for (index, value) in &live {
+                assert!(
+                    protection_set.contains_root(*index),
+                    "All indices that are not unprotected should occur in the protection set"
+                );
+                assert_eq!(protection_set[*index], *value);
+            }
+
+            assert_eq!(protection_set.len(), live.len());
+
+            let mut expected: Vec<usize> = live.iter().map(|(_, value)| *value).collect();
+            let mut actual: Vec<usize> = protection_set.iter().map(|(_, value)| *value).collect();
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "iter visits exactly the live roots");
+
+            assert_eq!(protection_set.number_of_insertions(), 6000);
+            assert!(protection_set.maximum_size() >= 5000);
+            assert!(!protection_set.is_empty());
+        });
+    }
+
+    /// Small enough for miri: owned values are dropped on unprotect and on drop of the set.
+    #[test]
+    fn test_protection_set_basic() {
+        let mut set = ProtectionSet::<String>::new();
+
+        let idx1 = set.protect(String::from("value1"));
+        let idx2 = set.protect(String::from("value2"));
+
+        assert!(set.contains_root(idx1));
+        assert!(set.contains_root(idx2));
+        assert_eq!(set[idx1], "value1");
+        assert_eq!(set[idx2], "value2");
+        assert_eq!(set.len(), 2);
+
+        // SAFETY: `idx1` is currently protected and is unprotected only once.
+        unsafe {
+            set.unprotect(idx1);
+        }
+        assert!(!set.contains_root(idx1));
+        assert!(set.contains_root(idx2));
+        assert_eq!(set.len(), 1);
+
+        // Re-use the freed slot without disturbing the other root.
+        let idx3 = set.protect(String::from("value3"));
+        assert_eq!(set[idx3], "value3");
+        assert_eq!(set[idx2], "value2");
+        assert_eq!(set.len(), 2);
     }
 }

@@ -284,15 +284,15 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
-    use rand::RngExt;
-
     use merc_utilities::random_test;
     use merc_utilities::random_test_threads;
+    use rand::RngExt;
 
     use super::ConcurrentAppendVec;
 
     /// Pushes random values, checking that every returned index resolves to the
-    /// value pushed, and that the length matches the number of pushes.
+    /// value pushed, that the length matches the number of pushes, and that `iter`
+    /// yields the values in index order.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn random_push_get_len() {
@@ -313,8 +313,14 @@ mod tests {
                 assert_eq!(vec.get(index), Some(&value));
             }
 
+            let mut expected: Vec<(usize, u64)> = model.into_iter().collect();
+            expected.sort_unstable();
+            let expected: Vec<u64> = expected.into_iter().map(|(_, value)| value).collect();
             let collected: Vec<u64> = vec.iter().copied().collect();
-            assert_eq!(collected.len(), model.len(), "iter visits every written element once");
+            assert_eq!(
+                collected, expected,
+                "iter visits every written element once, in index order"
+            );
         });
     }
 

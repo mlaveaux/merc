@@ -319,10 +319,9 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
-    use rand::RngExt;
-
     use merc_utilities::random_test;
     use merc_utilities::random_test_threads;
+    use rand::RngExt;
 
     use super::ShardedHashMap;
 

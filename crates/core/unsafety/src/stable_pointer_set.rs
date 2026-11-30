@@ -969,6 +969,8 @@ mod tests {
             // Remove one value
             assert!(set.remove(ptr1));
             assert_eq!(set.len(), 1);
+            assert!(!set.contains(&42));
+            assert!(set.contains(&100));
 
             // Remove other value
             assert!(set.remove(ptr2));
@@ -1003,10 +1005,13 @@ mod tests {
 
         // SAFETY: `ptr2` and `ptr4` are the last pointers to their elements.
         unsafe {
-            // Verify that removed pointers are invalid and remaining are valid
+            // The retained elements are still reachable through their pointers.
+            assert_eq!(*ptr2.deref(), 2);
+            assert_eq!(*ptr4.deref(), 4);
             assert!(set.remove(ptr2));
             assert!(set.remove(ptr4));
         }
+        assert!(set.is_empty());
     }
 
     #[test]
