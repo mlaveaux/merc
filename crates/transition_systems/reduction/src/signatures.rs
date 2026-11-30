@@ -261,7 +261,7 @@ pub(crate) fn weak_bisim_presignature_sorted<L: LTS, P: Partition>(
                 tau_hat(lts),
                 BlockIndex::new(
                     state_to_key[transition.to]
-                        .expect("The states are topologically sorted, so a tau successor already has a key"),
+                        .expect("Tau successors are processed before their predecessors, so the successor has a key"),
                 ),
             ));
         } else {
@@ -299,8 +299,9 @@ pub(crate) fn weak_bisim_signature_sorted_full<L: LTS, P: Partition>(
         if lts.is_hidden_label(transition.label) {
             // Inert tau transition, take signature from the outgoing tau-transition.
             builder.extend(
-                key_to_signature[state_to_signature[transition.to]
-                    .expect("The states are topologically sorted, so a tau successor already has a signature")]
+                key_to_signature[state_to_signature[transition.to].expect(
+                    "Tau successors are processed before their predecessors, so the successor has a signature",
+                )]
                 .as_slice(),
             );
         } else {
