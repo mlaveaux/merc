@@ -1,8 +1,17 @@
+mod counter_example;
 mod simple_expression;
+mod simplify;
+mod simplify_quantifiers;
 mod srf;
 mod srf_pbes;
 
+pub use counter_example::pre_srf_to_srf;
+pub use counter_example::remove_counter_example_info;
 pub use simple_expression::is_simple_expression;
+pub use simplify::replace_instantiations;
+pub(crate) use simplify::simplify;
+pub use simplify_quantifiers::simplify_quantifiers;
+pub use simplify_quantifiers::simplify_quantifiers_pbes;
 pub use srf::is_conjunctive;
 pub use srf::is_srf;
 pub use srf::pbes_to_pre_srf;
