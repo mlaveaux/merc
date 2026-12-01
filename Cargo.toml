@@ -37,6 +37,7 @@ members = [
     "crates/transition_systems/explore",
     "crates/transition_systems/lts",
     "crates/transition_systems/lts/benchmarks",
+    "crates/transition_systems/evidence",
     "crates/transition_systems/reduction",
     "crates/transition_systems/refinement",
     "crates/transition_systems/symbolic",
@@ -159,7 +160,7 @@ merc_collections = { version = "3.0", path = "crates/core/collections" }
 merc_io = { version = "3.0", path = "crates/core/io" }
 merc_number = { version = "3.0", path = "crates/core/number" }
 merc_sharedmutex = { version = "3.0", path = "crates/core/sharedmutex" }
-merc_tools = { version = "2.0", path = "crates/core/tools" }
+merc_tools = { version = "3.0", path = "crates/core/tools" }
 merc_unsafety = { version = "3.0", path = "crates/core/unsafety" }
 merc_utilities = { version = "3.0", path = "crates/core/utilities" }
 

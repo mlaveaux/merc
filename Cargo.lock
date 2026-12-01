@@ -1308,6 +1308,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc_evidence"
+version = "3.0.0"
+dependencies = [
+ "ahash",
+ "log",
+ "merc_data",
+ "merc_enumerate",
+ "merc_explore",
+ "merc_lowering",
+ "merc_lts",
+ "merc_pbes",
+ "merc_sabre",
+ "merc_syntax",
+ "merc_typecheck",
+ "merc_utilities",
+ "merc_vpg",
+ "rand",
+]
+
+[[package]]
 name = "merc_explore"
 version = "3.0.0"
 dependencies = [
@@ -1417,6 +1437,7 @@ dependencies = [
 name = "merc_pbes"
 version = "3.0.0"
 dependencies = [
+ "ahash",
  "delegate",
  "ena",
  "log",
@@ -1655,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "merc_tools"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "clap",
  "env_logger",
