@@ -4,18 +4,15 @@ use std::collections::VecDeque;
 use merc_data::DataVariable;
 use merc_utilities::FreshNameGenerator;
 use merc_utilities::MercError;
-use merc_utilities::optimized_and;
 use merc_utilities::optimized_conjunction;
 use merc_utilities::optimized_disjunction;
 use merc_utilities::optimized_not;
-use merc_utilities::optimized_or;
 
 use crate::FixpointSymbol;
 use crate::Pbes;
 use crate::PbesEquation;
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
-use crate::PbesFold;
 use crate::PbesKind;
 use crate::PropositionalVariable;
 use crate::PropositionalVariableInstantiation;
@@ -23,11 +20,11 @@ use crate::SrfEquation;
 use crate::SrfPbes;
 use crate::SrfSummand;
 use crate::distribute_not_over_and;
-use crate::fold_pbes_expr;
 use crate::is_simple_expression;
 use crate::split_and;
 use crate::split_or;
 use crate::transformations::simple_expression::SimpleExpressionCache;
+use crate::transformations::simplify;
 
 /// Converts a PBES into standard recursive form.
 ///
@@ -67,7 +64,7 @@ pub fn simplify_srf_pbes(pbes: &SrfPbes) -> SrfPbes {
             // `distribute_not_over_and(condition) || variable`; mirror that here to tell a
             // vacuously true or unsatisfiable guard apart from a real one.
             let guard = if conjunctive {
-                simplify_boolean(
+                simplify(
                     &distribute_not_over_and(&summand.condition.copy()).copy(),
                     &mut simplified,
                 )
@@ -464,25 +461,6 @@ where
     } else {
         optimized_disjunction(clauses)
     }
-}
-
-/// A minimal bottom-up `true`/`false` absorption over `!`, `&&` and `||` (see [optimized_and]),
-/// scoped to what [simplify_srf_pbes] needs to decide whether a guard is a literal `true`/`false`;
-/// not a general PBES rewriter. The other connectives and quantifiers are rebuilt around their
-/// simplified operands, which never makes them a literal.
-fn simplify_boolean(
-    expr: &PbesExpressionRef<'_>,
-    cache: &mut HashMap<PbesExpression, PbesExpression>,
-) -> PbesExpression {
-    fold_pbes_expr(expr, cache, |expr, node| match node {
-        PbesFold::Not(inner) => optimized_not(inner),
-        PbesFold::And(lhs, rhs) => optimized_and(lhs, rhs),
-        PbesFold::Or(lhs, rhs) => optimized_or(lhs, rhs),
-        PbesFold::Imp(lhs, rhs) => PbesExpression::imp(&lhs, &rhs),
-        PbesFold::Forall(variables, body) => PbesExpression::forall(&variables.to_vec(), &body),
-        PbesFold::Exists(variables, body) => PbesExpression::exists(&variables.to_vec(), &body),
-        PbesFold::True | PbesFold::False | PbesFold::Data(_) | PbesFold::Instantiation(_) => expr.protect(),
-    })
 }
 
 #[cfg(test)]
@@ -899,7 +877,7 @@ mod tests {
     /// The first part of the example from A. Stramaglia, J.J.A. Keiren, M. Laveaux and
     /// T.A.C. Willemse, "Efficient Evidence Generation for Modal mu-Calculus Model Checking",
     /// TACAS 2025: in pre-SRF the counter-example variables stay in the conditions. The second
-    /// part, substituting them by `true`/`false`, has no counterpart here yet.
+    /// part, substituting them by `true`/`false`, is tested with [crate::pre_srf_to_srf].
     #[test]
     fn test_example_stramaglia_paper() {
         let s = DataVariable::with_sort("s", SortExpression::nat().copy());

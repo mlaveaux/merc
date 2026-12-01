@@ -26,9 +26,11 @@ use merc_macros::merc_derive_terms;
 use merc_macros::merc_ignore;
 use merc_macros::merc_term;
 
+use crate::ContainerSortKind;
 use crate::DATA_SYMBOLS;
 use crate::SortArrow;
 use crate::SortArrowRef;
+use crate::SortCons;
 use crate::SortExpression;
 use crate::SortExpressionRef;
 use crate::is_data_application;
@@ -145,17 +147,10 @@ mod inner {
             self.term.arg(index + 1).into()
         }
 
-        /// Returns the sort of a data expression.
-        ///
-        /// Only defined for function symbols and variables. Panics for applications (the result
-        /// sort requires traversing the SortArrow chain), machine numbers, binders, and where
-        /// clauses.
+        /// Returns the sort of a data expression, see [DataExpressionRef::data_sort].
+        #[merc_ignore]
         pub fn data_sort(&self) -> SortExpression {
-            match self.kind() {
-                DataExpressionKind::FunctionSymbol(symbol) => symbol.sort().protect(),
-                DataExpressionKind::Variable(variable) => variable.sort().protect(),
-                _ => panic!("data_sort not implemented for {self}"),
-            }
+            self.copy().data_sort()
         }
 
         /// Returns the sort of a data expression, or `None` if it cannot be determined from the
@@ -807,6 +802,60 @@ impl<'a> DataExpressionRef<'a> {
         construct(term)
     }
 
+    /// Returns the sort of a well-typed data expression, as mCRL2's `data_expression::sort()`:
+    ///     - function symbol, variable           -> its declared sort
+    ///     - application         h(t_0, ..., t_n) -> the codomain of the sort of h
+    ///     - machine number                       -> `@word`
+    ///     - `forall`, `exists`                   -> `Bool`
+    ///     - `lambda v_0, ..., v_n . b`           -> `S_0 # ... # S_n -> sort(b)`
+    ///     - set or bag comprehension over `v: S` -> `Set(S)` or `Bag(S)`
+    ///     - `b whr ...`                          -> the sort of `b`
+    ///
+    /// # Panics
+    ///
+    /// Panics when the head of an application does not have a function sort, or a comprehension
+    /// does not bind exactly one variable; neither happens in a well-typed expression.
+    pub fn data_sort(&self) -> SortExpression {
+        match self.kind() {
+            DataExpressionKind::FunctionSymbol(symbol) => symbol.sort().protect(),
+            DataExpressionKind::Variable(variable) => variable.sort().protect(),
+            DataExpressionKind::MachineNumber(_) => SortExpression::machine_word(),
+            DataExpressionKind::Application(_) => {
+                let head: DataExpressionRef<'a> = self.term.arg(0).into();
+                let sort = head.data_sort();
+                assert!(
+                    is_function_sort(&sort),
+                    "the head of application {self} has sort {sort}, which is not a function sort"
+                );
+                SortArrowRef::from(Term::copy(&sort)).codomain().protect()
+            }
+            DataExpressionKind::Abstraction(abstraction) => {
+                let variables = abstraction.variables();
+                match abstraction.binder_type() {
+                    BinderType::Forall | BinderType::Exists => SortExpression::bool(),
+                    BinderType::Lambda => {
+                        let domain: Vec<SortExpression> =
+                            variables.iter().map(|variable| variable.sort().protect()).collect();
+                        SortArrow::new(&domain, &abstraction.body().data_sort()).into()
+                    }
+                    kind @ (BinderType::SetComp | BinderType::BagComp) => {
+                        let mut variables = variables.iter();
+                        let (Some(variable), None) = (variables.next(), variables.next()) else {
+                            panic!("the comprehension {self} does not bind exactly one variable");
+                        };
+                        let container = if kind == BinderType::SetComp {
+                            ContainerSortKind::Set
+                        } else {
+                            ContainerSortKind::Bag
+                        };
+                        SortCons::new(container, variable.sort().protect()).into()
+                    }
+                }
+            }
+            DataExpressionKind::WhereClause(clause) => clause.body().data_sort(),
+        }
+    }
+
     /// Returns the data sub-expressions of a data expression, see
     /// [DataExpressionKind::data_arguments].
     pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'a>> + use<'a> {
@@ -878,6 +927,14 @@ mod tests {
     use merc_aterm::ATerm;
     use merc_aterm::ATermInt;
 
+    use crate::BinderType;
+    use crate::ContainerSortKind;
+    use crate::DataAbstraction;
+    use crate::DataWhereClause;
+    use crate::DataWhrDecl;
+    use crate::MachineNumber;
+    use crate::SortArrow;
+    use crate::SortCons;
     use crate::SortExpression;
     use crate::is_data_application;
     use crate::is_data_equation;
@@ -952,6 +1009,52 @@ mod tests {
         assert_eq!(format!("{expr}"), "42");
         // Machine numbers have no data sub-expressions.
         assert_eq!(expr.data_arguments().count(), 0);
+    }
+
+    /// The sort of every kind of data expression, as mCRL2's `data_expression::sort()`.
+    #[test]
+    fn test_data_sort() {
+        let nat = SortExpression::nat();
+        let bool_ = SortExpression::bool();
+        let f = DataFunctionSymbol::with_sort(
+            "f",
+            SortExpression::from(SortArrow::new(&[nat.clone(), nat.clone()], &bool_)).copy(),
+        );
+        let zero: DataExpression = DataFunctionSymbol::with_sort("0", nat.copy()).into();
+        let n = DataVariable::with_sort("n", nat.copy());
+        let n_: DataExpression = n.clone().into();
+
+        let application: DataExpression = DataApplication::with_args(&f, &[zero.clone(), n_.clone()]).into();
+        assert_eq!(application.data_sort(), bool_);
+
+        let number: DataExpression = MachineNumber::new(42).into();
+        assert_eq!(number.data_sort(), SortExpression::machine_word());
+
+        let exists: DataExpression =
+            DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&n), application.clone()).into();
+        assert_eq!(exists.data_sort(), bool_);
+
+        let lambda: DataExpression =
+            DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&n), application.clone()).into();
+        assert_eq!(
+            lambda.data_sort(),
+            SortExpression::from(SortArrow::new(std::slice::from_ref(&nat), &bool_))
+        );
+
+        let set: DataExpression =
+            DataAbstraction::new(BinderType::SetComp, std::slice::from_ref(&n), application.clone()).into();
+        assert_eq!(
+            set.data_sort(),
+            SortExpression::from(SortCons::new(ContainerSortKind::Set, nat.clone()))
+        );
+
+        let where_clause: DataExpression =
+            DataWhereClause::new(application.clone(), &[DataWhrDecl::new(n, zero)]).into();
+        assert_eq!(where_clause.data_sort(), bool_);
+
+        // A higher-order application: the head is the lambda above.
+        let higher_order: DataExpression = DataApplication::with_args(&lambda, &[n_]).into();
+        assert_eq!(higher_order.data_sort(), bool_);
     }
 
     #[test]
