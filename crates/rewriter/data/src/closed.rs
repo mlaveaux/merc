@@ -4,6 +4,8 @@ use ahash::AHashSet;
 use merc_aterm::Term;
 use merc_utilities::Step;
 
+use crate::DataExpression;
+use crate::DataExpressionKind;
 use crate::DataExpressionRef;
 use crate::DataVariable;
 use crate::is_data_variable;
@@ -91,6 +93,55 @@ pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut A
             ControlFlow::Continue(Step::Into(context))
         }
     });
+}
+
+/// Inserts every variable that occurs free in `expr` into `variables`. Unlike
+/// [collect_variables], the variables bound by a binder or a where clause are left out.
+pub fn free_variables(expr: &DataExpression, variables: &mut AHashSet<DataVariable>) {
+    free_variables_ref(&expr.copy(), &mut Vec::new(), variables);
+}
+
+/// Inserts every variable that occurs free in `expr` and is not in `bound` into `variables`.
+fn free_variables_ref(
+    expr: &DataExpressionRef<'_>,
+    bound: &mut Vec<DataVariable>,
+    variables: &mut AHashSet<DataVariable>,
+) {
+    match expr.kind() {
+        DataExpressionKind::Variable(variable) => {
+            let variable = variable.protect();
+            if !bound.contains(&variable) {
+                variables.insert(variable);
+            }
+        }
+        DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::MachineNumber(_) => {}
+        DataExpressionKind::Application(application) => {
+            free_variables_ref(&DataExpressionRef::from(application.arg(0)), bound, variables);
+            for argument in application.data_arguments() {
+                free_variables_ref(&DataExpressionRef::from(argument), bound, variables);
+            }
+        }
+        DataExpressionKind::Abstraction(abstraction) => {
+            let depth = bound.len();
+            bound.extend(abstraction.variables().iter());
+            free_variables_ref(&abstraction.body(), bound, variables);
+            bound.truncate(depth);
+        }
+        DataExpressionKind::WhereClause(clause) => {
+            let depth = bound.len();
+            for declaration in clause.declarations().iter() {
+                free_variables_ref(&declaration.expression(), bound, variables);
+            }
+            bound.extend(
+                clause
+                    .declarations()
+                    .iter()
+                    .map(|declaration| declaration.variable().protect()),
+            );
+            free_variables_ref(&clause.body(), bound, variables);
+            bound.truncate(depth);
+        }
+    }
 }
 
 #[cfg(test)]
