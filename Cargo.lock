@@ -1326,6 +1326,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc_equations"
+version = "3.0.0"
+dependencies = [
+ "ahash",
+ "log",
+ "merc_data",
+ "merc_sabre",
+ "merc_utilities",
+]
+
+[[package]]
 name = "merc_explore"
 version = "3.0.0"
 dependencies = [
@@ -1379,6 +1390,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc_linearisation"
+version = "3.0.0"
+dependencies = [
+ "ahash",
+ "itertools 0.15.0",
+ "log",
+ "merc_aterm",
+ "merc_collections",
+ "merc_data",
+ "merc_enumerate",
+ "merc_io",
+ "merc_lowering",
+ "merc_lps",
+ "merc_lts",
+ "merc_process",
+ "merc_reduction",
+ "merc_sabre",
+ "merc_syntax",
+ "merc_typecheck",
+ "merc_utilities",
+ "rand",
+ "test-case",
+ "thiserror",
+]
+
+[[package]]
 name = "merc_lowering"
 version = "3.0.0"
 dependencies = [
@@ -1396,12 +1433,14 @@ name = "merc_lps"
 version = "3.0.0"
 dependencies = [
  "ahash",
+ "clap",
  "delegate",
  "itertools 0.15.0",
  "log",
  "merc_aterm",
  "merc_data",
  "merc_enumerate",
+ "merc_equations",
  "merc_explore",
  "merc_io",
  "merc_lowering",
@@ -1475,7 +1514,11 @@ dependencies = [
  "merc_aterm",
  "merc_collections",
  "merc_data",
+ "merc_equations",
+ "merc_io",
+ "merc_lowering",
  "merc_macros",
+ "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
  "merc_utilities",
