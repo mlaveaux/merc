@@ -536,3 +536,27 @@ fn bench_manager_lock() {
         );
     }
 }
+
+#[test]
+fn test_sylvan_parallel_map() {
+    let backend = sylvan_backend();
+    let make = |i: usize| backend.singleton(&[i as Value, 1]);
+    for count in [0usize, 1, 5, 33] {
+        let expected = (0..count)
+            .try_fold(backend.empty_set(), |acc, i| backend.union(&acc, &make(i)?))
+            .unwrap();
+        let union = backend.parallel_union(count, &make).unwrap();
+        assert_eq!(backend.vectors(&union), backend.vectors(&expected));
+        assert_eq!(backend.parallel_any(count, &|i| Ok(i == 3)).unwrap(), count > 3);
+    }
+    assert!(
+        backend
+            .parallel_union(8, &|i| if i == 4 { Err("fail".into()) } else { make(i) })
+            .is_err()
+    );
+    assert!(
+        backend
+            .parallel_any(8, &|i| if i == 4 { Err("fail".into()) } else { Ok(false) })
+            .is_err()
+    );
+}

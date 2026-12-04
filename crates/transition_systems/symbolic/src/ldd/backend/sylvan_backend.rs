@@ -1,3 +1,7 @@
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use merc_sylvan::Ldd;
 use merc_sylvan::Sylvan;
 use merc_sylvan::SylvanConfig;
@@ -78,6 +82,57 @@ impl LddOps for SylvanBackend {
 
     fn relational_predecessors(&self, set: &Ldd, relation: &Ldd, meta: &Ldd, universe: &Ldd) -> Result<Ldd, MercError> {
         Ok(set.relational_predecessors(relation, meta, universe))
+    }
+
+    fn parallel_any(
+        &self,
+        count: usize,
+        map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
+    ) -> Result<bool, MercError> {
+        // The range is split over the Lace workers; after the first success or error the rest is skipped.
+        let found = AtomicBool::new(false);
+        let error: Mutex<Option<MercError>> = Mutex::new(None);
+        self.sylvan.parallel_for(count, &|i| {
+            if found.load(Ordering::Relaxed) {
+                return;
+            }
+            match map(i) {
+                Ok(true) => found.store(true, Ordering::Relaxed),
+                Ok(false) => {}
+                Err(e) => {
+                    error.lock().unwrap().get_or_insert(e);
+                    found.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        match error.into_inner().unwrap() {
+            Some(e) => Err(e),
+            None => Ok(found.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn parallel_union(
+        &self,
+        count: usize,
+        map: &(dyn Fn(usize) -> Result<Ldd, MercError> + Sync),
+    ) -> Result<Ldd, MercError> {
+        // A parallel tree of unions, as `parallel_groups` of mCRL2 computes it.
+        let failed = AtomicBool::new(false);
+        let error: Mutex<Option<MercError>> = Mutex::new(None);
+        let result = self.sylvan.parallel_union(count, &|i| {
+            if failed.load(Ordering::Relaxed) {
+                return self.sylvan.empty_set();
+            }
+            map(i).unwrap_or_else(|e| {
+                error.lock().unwrap().get_or_insert(e);
+                failed.store(true, Ordering::Relaxed);
+                self.sylvan.empty_set()
+            })
+        });
+        match error.into_inner().unwrap() {
+            Some(e) => Err(e),
+            None => Ok(result),
+        }
     }
 
     fn is_empty(&self, set: &Ldd) -> bool {

@@ -102,6 +102,70 @@ impl Sylvan {
         run_value(f)
     }
 
+    /// Calls `f(i)` for every `i` in `0..count`, in parallel on the Lace workers.
+    ///
+    /// The range is split in halves with Lace `SPAWN`/`SYNC`, like `parallel_groups` of mCRL2. A panic
+    /// in `f` is propagated after all calls have finished.
+    pub fn parallel_for(&self, count: usize, f: &(dyn Fn(usize) + Sync)) {
+        struct Context<'a> {
+            f: &'a (dyn Fn(usize) + Sync),
+            panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
+        }
+
+        unsafe extern "C" fn callback(context: *mut c_void, index: usize) {
+            // SAFETY: `context` points to the `Context` that `parallel_for` keeps alive.
+            let context = unsafe { &*(context as *const Context) };
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| (context.f)(index))) {
+                context.panic.lock().unwrap().get_or_insert(payload);
+            }
+        }
+
+        let context = Context {
+            f,
+            panic: Mutex::new(None),
+        };
+        let pointer = &context as *const Context as usize;
+        // SAFETY: `run_value` makes this a call on a Lace worker, which is what the task requires.
+        run_value(|| unsafe { ffi::sylvan_sys_parallel_for(Some(callback), pointer as *mut c_void, count) });
+        if let Some(payload) = context.panic.into_inner().unwrap() {
+            resume_unwind(payload);
+        }
+    }
+
+    /// Returns the union of `f(i)` for `i` in `0..count`, computed with a parallel tree of unions
+    /// on the Lace workers (empty for `count == 0`). A panic in `f` is propagated.
+    pub fn parallel_union(&self, count: usize, f: &(dyn Fn(usize) -> Ldd + Sync)) -> Ldd {
+        struct Context<'a> {
+            f: &'a (dyn Fn(usize) -> Ldd + Sync),
+            panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
+        }
+
+        unsafe extern "C" fn callback(context: *mut c_void, index: usize) -> ffi::MDD {
+            // SAFETY: `context` points to the `Context` that `parallel_union` keeps alive.
+            let context = unsafe { &*(context as *const Context) };
+            match catch_unwind(AssertUnwindSafe(|| (context.f)(index))) {
+                // Hand the reference of the `Ldd` over to the task.
+                Ok(ldd) => std::mem::ManuallyDrop::new(ldd).id,
+                Err(payload) => {
+                    context.panic.lock().unwrap().get_or_insert(payload);
+                    LDD_FALSE
+                }
+            }
+        }
+
+        let context = Context {
+            f,
+            panic: Mutex::new(None),
+        };
+        let pointer = &context as *const Context as usize;
+        // SAFETY: As in `parallel_for`; the result is protected immediately by `Ldd::new`.
+        let result = run(|| unsafe { ffi::sylvan_sys_parallel_union(Some(callback), pointer as *mut c_void, count) });
+        if let Some(payload) = context.panic.into_inner().unwrap() {
+            resume_unwind(payload);
+        }
+        result
+    }
+
     /// The empty set `∅`, which contains no vectors.
     pub fn empty_set(&self) -> Ldd {
         Ldd::new(LDD_FALSE)
@@ -360,6 +424,39 @@ mod tests {
             memory_cap: 64 << 20,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn test_parallel_union_and_for() {
+        let sylvan = sylvan();
+        for count in [0usize, 1, 2, 3, 7, 64] {
+            let make = |i: usize| sylvan.singleton(&[i as Value, (i * 3 % 5) as Value]);
+            let sequential = (0..count).fold(sylvan.empty_set(), |acc, i| acc.union(&make(i)));
+            let parallel = sylvan.parallel_union(count, &make);
+            assert_eq!(vectors(&parallel), vectors(&sequential));
+            // Also from inside a worker.
+            let nested = sylvan.enter(|| sylvan.parallel_union(count, &make));
+            assert_eq!(vectors(&nested), vectors(&sequential));
+
+            let hits = std::sync::atomic::AtomicUsize::new(0);
+            sylvan.parallel_for(count, &|_| {
+                hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            assert_eq!(hits.into_inner(), count);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "boom")]
+    fn test_parallel_union_propagates_panic() {
+        let sylvan = sylvan();
+        sylvan.parallel_union(8, &|i| {
+            if i == 5 {
+                panic!("boom")
+            } else {
+                sylvan.singleton(&[i as Value])
+            }
+        });
     }
 
     fn vectors(set: &Ldd) -> Vec<Vec<Value>> {
