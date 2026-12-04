@@ -577,7 +577,7 @@ fn bench_parallel_map() {
         memory_cap: 2 << 30,
         ..Default::default()
     });
-    let oxidd = oxidd::ldd::new_manager(1 << 24, 1 << 22, workers as u32);
+    let oxidd = oxidd::ldd::new_manager(1 << 25, 1 << 22, workers as u32);
 
     bench_backend("sylvan", workers, &sylvan);
     bench_backend("oxidd", workers, &oxidd);
@@ -589,13 +589,13 @@ fn bench_backend<B: LddBackend>(name: &str, workers: usize, backend: &B) {
     use std::time::Instant;
 
     const LEN: usize = 12;
-    const RELATIONS: usize = 32;
+    const RELATIONS: usize = 16;
     backend.reserve_levels(4 * LEN);
 
     let make_set = |seed: u64| {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut set = backend.empty_set();
-        for _ in 0..30_000 {
+        for _ in 0..3_000 {
             let v: Vec<Value> = (0..LEN).map(|_| rng.random_range(0..6)).collect();
             set = backend.union(&set, &backend.singleton(&v).unwrap()).unwrap();
         }
@@ -608,7 +608,7 @@ fn bench_backend<B: LddBackend>(name: &str, workers: usize, backend: &B) {
             let b = rng.random_range(a + 1..LEN);
             let meta = backend.relation_meta(&[a, b], &[a, b]).unwrap();
             let mut relation = backend.empty_set();
-            for _ in 0..300 {
+            for _ in 0..60 {
                 let v: Vec<Value> = (0..4).map(|_| rng.random_range(0..6)).collect();
                 relation = backend.union(&relation, &backend.singleton(&v).unwrap()).unwrap();
             }
