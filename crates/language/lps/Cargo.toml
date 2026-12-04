@@ -28,6 +28,7 @@ rayon.workspace = true
 merc_aterm.workspace = true
 merc_data.workspace = true
 merc_enumerate.workspace = true
+merc_equations.workspace = true
 merc_explore = { workspace = true, features = ["clap"] }
 merc_io.workspace = true
 merc_lowering.workspace = true

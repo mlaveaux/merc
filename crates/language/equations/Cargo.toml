@@ -1,0 +1,22 @@
+[package]
+name = "merc_equations"
+description = "Transformations of the parameters of parameterised equation systems, such as linear processes and PBESs."
+readme = "README.md"
+keywords = ["pbes", "lps", "mcrl2"]
+categories = ["science"]
+
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+log.workspace = true
+merc_data.workspace = true
+merc_sabre.workspace = true
+merc_utilities.workspace = true
+
+[lints]
+workspace = true

@@ -1329,7 +1329,6 @@ dependencies = [
 name = "merc_equations"
 version = "3.0.0"
 dependencies = [
- "ahash",
  "log",
  "merc_data",
  "merc_sabre",

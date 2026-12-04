@@ -7,6 +7,7 @@ mod map_summand;
 mod normalise_sorts;
 mod one_point_rule_rewrite;
 mod order_summand_variables;
+mod parameterised_system;
 mod preprocess;
 mod replace_constants_by_variables;
 mod representative_generator;
