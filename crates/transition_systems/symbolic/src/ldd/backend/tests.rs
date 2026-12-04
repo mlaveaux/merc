@@ -560,3 +560,95 @@ fn test_sylvan_parallel_map() {
             .is_err()
     );
 }
+
+/// Compares a sequential fold with `parallel_union` over the relational products of many relations.
+/// The number of workers is taken from `MERC_BENCH_WORKERS` (default 1), since Sylvan starts its workers once.
+/// Run with `cargo test --release -p merc_symbolic --features sylvan bench_parallel_map -- --ignored --nocapture`.
+#[cfg(feature = "sylvan")]
+#[test]
+#[ignore]
+fn bench_parallel_map() {
+    let workers: usize = std::env::var("MERC_BENCH_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let sylvan = crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+        workers: workers as u32,
+        memory_cap: 2 << 30,
+        ..Default::default()
+    });
+    let oxidd = oxidd::ldd::new_manager(1 << 24, 1 << 22, workers as u32);
+
+    bench_backend("sylvan", workers, &sylvan);
+    bench_backend("oxidd", workers, &oxidd);
+}
+
+#[cfg(feature = "sylvan")]
+fn bench_backend<B: LddBackend>(name: &str, workers: usize, backend: &B) {
+    use rand::SeedableRng;
+    use std::time::Instant;
+
+    const LEN: usize = 12;
+    const RELATIONS: usize = 32;
+    backend.reserve_levels(4 * LEN);
+
+    let make_set = |seed: u64| {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut set = backend.empty_set();
+        for _ in 0..30_000 {
+            let v: Vec<Value> = (0..LEN).map(|_| rng.random_range(0..6)).collect();
+            set = backend.union(&set, &backend.singleton(&v).unwrap()).unwrap();
+        }
+        set
+    };
+    let mut rng = StdRng::seed_from_u64(1);
+    let relations: Vec<_> = (0..RELATIONS)
+        .map(|_| {
+            let a = rng.random_range(0..LEN - 1);
+            let b = rng.random_range(a + 1..LEN);
+            let meta = backend.relation_meta(&[a, b], &[a, b]).unwrap();
+            let mut relation = backend.empty_set();
+            for _ in 0..300 {
+                let v: Vec<Value> = (0..4).map(|_| rng.random_range(0..6)).collect();
+                relation = backend.union(&relation, &backend.singleton(&v).unwrap()).unwrap();
+            }
+            (relation, meta.meta)
+        })
+        .collect();
+
+    let (mut seq, mut par) = (0.0, 0.0);
+    let reps = 6;
+    for rep in 0..reps {
+        // Alternate which fresh set gets which mode, so caches do not favour either.
+        let (a, b) = (make_set(100 + 2 * rep), make_set(101 + 2 * rep));
+        let (for_seq, for_par) = if rep % 2 == 0 { (&a, &b) } else { (&b, &a) };
+
+        let t = Instant::now();
+        let s = backend
+            .scope(|| {
+                backend.with_ops(|ops| {
+                    relations.iter().try_fold(ops.empty_set(), |acc, (r, m)| {
+                        ops.union(&acc, &ops.relational_successors(for_seq, r, m)?)
+                    })
+                })
+            })
+            .unwrap();
+        seq += t.elapsed().as_secs_f64();
+
+        let t = Instant::now();
+        let p = backend
+            .parallel_union(RELATIONS, &|i| {
+                backend.relational_successors(for_par, &relations[i].0, &relations[i].1)
+            })
+            .unwrap();
+        par += t.elapsed().as_secs_f64();
+        assert!(backend.len(&s) > 0.0 && backend.len(&p) > 0.0);
+    }
+    let (seq, par) = (seq / reps as f64, par / reps as f64);
+    println!(
+        "{name:7} workers={workers} sequential={:8.1} ms parallel={:8.1} ms speedup={:.2}x",
+        seq * 1e3,
+        par * 1e3,
+        seq / par
+    );
+}
