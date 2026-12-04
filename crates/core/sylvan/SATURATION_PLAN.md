@@ -19,18 +19,37 @@ so unlike mCRL2's `saturate` the C code does **not** loop. `relation(event, node
 `expand` followed by `L.load()`: Rust projects the node, learns what is missing, and returns the current
 relation.
 
-## 0. Spikes (answer before writing anything else)
+## 0. Spikes (done, results)
 
-1. **Calling Sylvan from inside a Lace task.** `lddmc_union` is `RUN(...)` = `lddmc_union_RUN`, which
-   submits through `lace_run_task` and is meant for threads *outside* Lace. The callback runs on a worker,
-   so it must use `lddmc_union_CALL(worker, head, ...)` with `lace_get_worker()` / `lace_get_head()`, which
-   bindgen does expose (`*_CALL`, `*_WRAP`). Write a C test that calls `_RUN` from a worker (expected:
-   deadlock or abort) and one with `_CALL` (expected: fine). The outcome decides section 3.
-2. **`lddmc_relprod_union` meta.** It takes the meta *from the event's top*. Check on a 3 position
-   relation that `relprod_union(set_at_top, rel, meta_without_top_zeros, set_at_top)` equals the OxiDD
-   result (`SaturationEvent::new(meta, top)` descends `top` levels).
-3. **Copy nodes and `-1` terminator.** Our metas end in `-1` (needed by `lddmc_relprev`); confirm
-   `relprod_union` stops on it exactly like on `lddmc_true`.
+The spike code is `sylvan-sys-spike.rs` (a `#[cfg(test)]` module for `sylvan-sys`); it was run against
+Sylvan 1.11 and Lace as bundled in `sylvan-sys` 2.0.0.
+
+1. **Calling Sylvan from inside a Lace task: works, no `_CALL` needed.** `lace_run_task` starts with
+   `if (lace_get_worker() != 0) { task->f(self, lace_get_head(self), task); return; }`, so the `_RUN`
+   functions that `sylvan-sys` exposes run the task inline on a worker. A callback on a worker can call
+   `lddmc_union` etc. directly (verified, `is_worker = 1`). The only thing to avoid is the submit lock of
+   `merc_sylvan` (below).
+2. **`lddmc_relprod_union` with the meta from the top: works.** `relprod_union(set, rel, meta, set)` equals
+   `relprod(set, rel, meta) ∪ set`, and for a set that starts at the event's top, with the meta descended
+   `top` levels, a relation `[9, 4]` and `set = {[9]}` gives `{[4], [9]}` as OxiDD does.
+3. **`-1` terminator: works** for `relprod` and `relprod_union` (our metas always end in it).
+4. **New finding: more concurrent external submitters than Lace workers crashes Sylvan** (SIGSEGV in
+   `cache_get`, no merc code involved, reproduced with plain `lace_run_callback` from several threads):
+
+   | external threads | Lace workers | result (5 runs each) |
+   |---|---|---|
+   | 1 | 2 | 5/5 ok |
+   | 2 | 2 | 3/3 ok |
+   | 4 | 4 | 5/5 ok |
+   | 4 | 8 | 4/5 ok (one crash) |
+   | 3 | 2 | 0/5 ok |
+   | 4 | 2 | 0/3 ok |
+   | 8 | 4 | 0/5 ok |
+
+   (Disabling garbage collection does not help, it only makes the table run full.) So `merc_sylvan`
+   keeps serialising submissions from outside Lace; calls from a worker must skip the lock. This is
+   an upstream Lace/Sylvan issue worth reporting, and until it is fixed parallel saturation must only
+   use the *inside* parallelism of one `lace_run_callback`, which is the design anyway.
 
 ## 1. `sylvan-sys` (fork `mlaveaux/sylvan-sys`)
 
@@ -97,9 +116,10 @@ fixed relation, checked against a plain fixpoint of `lddmc_relprod_union`.
   4. The node handed to the callback is wrapped without taking a reference where the closure only borrows it
      (`&Ldd` from a `ManuallyDrop`), to avoid contention on the global reference table that the mCRL2
      comments warn about.
-- **Worker aware `run_value`** (outcome of spike 1): when `lace_is_worker() != 0`, run the closure
-  directly and use the `_CALL` variants, and never take `SUBMIT` (it would deadlock). Every operation in
-  `Ldd` goes through one helper, so only that helper changes.
+- **Worker aware `run_value`** (outcome of spikes 1 and 4): when `lace_is_worker() != 0`, run the closure
+  directly, and do **not** take `SUBMIT`: the external thread that started the saturation holds it while
+  it waits, so a worker that tried to take it would deadlock. Every operation in `Ldd` goes through one
+  helper, so only that helper changes; `_RUN` itself is fine on a worker.
 
 ## 3. merc
 
@@ -126,9 +146,8 @@ fixed relation, checked against a plain fixpoint of `lddmc_relprod_union`.
 
 ## Risks
 
-- **Lace re-entrancy** (spike 1) is the one that can change the design. Fallback: the callback never calls
-  Sylvan; it only returns data (the learned transitions as plain vectors), and C builds the LDDs with
-  `lddmc_union_cube`. That costs the shared learner, so avoid it unless the spike forces it.
+- **Lace re-entrancy** is resolved (spike 1). The remaining Lace risk is spike 4: the number of threads
+  that submit from outside must stay at most the number of workers, which the submit lock guarantees.
 - **Cache keys.** The cache entry is `(set, first, id)`: `id` must change whenever any relation changed,
   or results are silently wrong. The Rust counter is bumped per call and per learning pass.
 - **Learning order.** mCRL2 learns *before* reading `L`. The callback must too (it does: `relation_for`
