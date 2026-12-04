@@ -50,6 +50,12 @@ pub enum ExplorationStrategy {
     /// groups learn their transitions inside the saturation, at their top position. Always caches
     /// the learned domains.
     Saturation,
+    /// [Self::Saturation] in rounds: every round learns on the fly for at most 30 seconds, and then
+    /// saturates the states reached so far with the relations learned so far, fixed, to their
+    /// fixpoint, which saves the projections that learning needs. Ends after a round whose learning
+    /// pass finishes within its time and neither learns nor finds anything. Always caches the
+    /// learned domains.
+    SaturationRounds,
 }
 
 /// Options controlling [reachability_with_options].
@@ -148,11 +154,15 @@ pub fn reachability_with_callback<L: SymbolicLPS, F: FnMut(usize, &LDDFunction) 
 
     // Saturation always caches the domains: without it, a group would enumerate the same
     // projections at every node.
-    let cached = options.cached || options.strategy == ExplorationStrategy::Saturation;
+    let cached = options.cached
+        || matches!(
+            options.strategy,
+            ExplorationStrategy::Saturation | ExplorationStrategy::SaturationRounds
+        );
     let relations = LearnedRelations::new(storage, lts, learner.as_ref(), cached)?;
 
     let explored = match options.strategy {
-        ExplorationStrategy::Saturation => {
+        ExplorationStrategy::Saturation | ExplorationStrategy::SaturationRounds => {
             saturation::saturation_reachability(storage, lts, &relations, options, timing, on_iteration)
         }
         ExplorationStrategy::BreadthFirst

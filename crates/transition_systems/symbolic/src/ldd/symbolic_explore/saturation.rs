@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use log::info;
 #[cfg(feature = "metrics")]
@@ -28,6 +29,7 @@ use crate::TransitionGroup;
 use crate::ldd::LddManager;
 use crate::ldd_len;
 
+use super::ExplorationStrategy;
 use super::Explored;
 use super::LearnedRelations;
 use super::ReachabilityOptions;
@@ -53,6 +55,12 @@ static NEXT_EPOCH: AtomicU32 = AtomicU32::new(0);
 /// through `relations`, which must cache the domains: without it, a group would
 /// enumerate the same projections at every node. One iteration of
 /// `on_iteration` is one pass.
+///
+/// With [`ExplorationStrategy::SaturationRounds`], every pass is a round: saturation learns on the
+/// fly for at most [`LEARN_PHASE`], and when that is over, saturation continues from the states
+/// reached so far with the relations learned so far, fixed, to their fixpoint, without projecting.
+/// Only a learning pass that finishes within its phase can end the exploration, so the result is
+/// the same as without rounds.
 pub(super) fn saturation_reachability<L, T, F>(
     storage: &LDDManagerRef,
     lts: &L,
@@ -92,17 +100,46 @@ where
     let root: Mutex<Option<LDDFunction>> = Mutex::new(None);
     let done = AtomicBool::new(false);
 
+    // With rounds, the reporter raises `stop` once the learning phase of a round, ending at `stop_at`,
+    // is over; the learning pass then stops at its next firing.
+    let rounds = options.strategy == ExplorationStrategy::SaturationRounds;
+    let learn_phase = learn_phase();
+    let stop_at: Mutex<Option<Instant>> = Mutex::new(None);
+    let stop = AtomicBool::new(false);
+
+    // Counting is incremental: the cache keeps the counts of the nodes that did not change. The
+    // reporter and the per-pass progress share it.
+    let len_cache = Mutex::new(LddLenCache::new());
+
     std::thread::scope(|scope| {
         let reporter = scope.spawn(|| {
-            // Counting is incremental: the cache keeps the counts of the nodes that did not change.
-            let mut len_cache = LddLenCache::new();
+            // The reported root only grows, so an unchanged root node has the count reported last.
+            let mut reported: Option<LDDFunction> = None;
             loop {
                 std::thread::park_timeout(Duration::from_secs(1));
                 if done.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Some(root) = root.lock().clone() {
-                    info!("explored at least {} state(s)", ldd_len(&root, &mut len_cache));
+                if stop_at.lock().is_some_and(|at| Instant::now() >= at) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                let current = root.lock().clone();
+                if let Some(current) = current
+                    && reported.as_ref() != Some(&current)
+                {
+                    info!(
+                        "explored at least {} state(s)",
+                        ldd_len(&current, &mut len_cache.lock())
+                    );
+                    reported = Some(current);
+
+                    #[cfg(feature = "metrics")]
+                    {
+                        let nodes = storage.with_manager_shared(|m| m.num_inner_nodes());
+                        info!("manager has {} inner node(s)", LargeFormatter(nodes));
+                        oxidd::ldd::print_stats();
+                        relations.print_learn_stats();
+                    }
                 }
             }
         });
@@ -111,7 +148,6 @@ where
             let mut states = lts.initial_state().clone();
             let mut pass = 0;
             let mut complete = true;
-            let mut len_cache = LddLenCache::new();
 
             loop {
                 // Such a group projects every state onto the empty vector, so with the cached domain it
@@ -122,7 +158,50 @@ where
                 }
 
                 pass += 1;
-                let (next, grew_saturating) = saturation_pass(relations, &events, &event_groups, &states, &root)?;
+                stop.store(false, Ordering::Relaxed);
+                if rounds {
+                    info!(
+                        "round {pass}: learning on the fly for at most {} s",
+                        learn_phase.as_secs()
+                    );
+                    *stop_at.lock() = Some(Instant::now() + learn_phase);
+                }
+                let learned = saturation_pass(
+                    relations,
+                    &events,
+                    &event_groups,
+                    &states,
+                    &root,
+                    rounds.then_some(&stop),
+                );
+                *stop_at.lock() = None;
+
+                let (next, grew_saturating) = match learned {
+                    Err(_) if stop.load(Ordering::Relaxed) => {
+                        // The learning phase of this round is over. The first-level node that saturation
+                        // reported last holds reachable states only; continue from it with the
+                        // relations learned so far, fixed, up to their fixpoint.
+                        info!("round {pass}: learning stopped; saturating with the fixed relations");
+                        let reached = match root.lock().clone() {
+                            Some(reported) => states.union(&reported)?,
+                            None => states.clone(),
+                        };
+                        #[cfg(feature = "metrics")]
+                        let start = Instant::now();
+                        let frozen = relations.freeze();
+                        let (next, _) = saturation_pass(&frozen, &events, &event_groups, &reached, &root, None)?;
+                        #[cfg(feature = "metrics")]
+                        info!(
+                            "round {pass}: saturation with the fixed relations took {:.1} s, {} state(s)",
+                            start.elapsed().as_secs_f64(),
+                            ldd_len(&next, &mut len_cache.lock())
+                        );
+                        // The learning pass did not finish, so whether the relations cover the states
+                        // is only known after a pass that does.
+                        (next, true)
+                    }
+                    result => result?,
+                };
                 let grew = grew || grew_saturating;
 
                 let changed = next != states;
@@ -132,7 +211,7 @@ where
                 }
 
                 if progress.is_due() {
-                    progress.print((pass, ldd_len(&states, &mut len_cache)));
+                    progress.print((pass, ldd_len(&states, &mut len_cache.lock())));
                 }
 
                 #[cfg(feature = "metrics")]
@@ -186,13 +265,31 @@ where
     })
 }
 
+/// The length of the learning phase of a round of [`ExplorationStrategy::SaturationRounds`].
+const LEARN_PHASE: Duration = Duration::from_secs(30);
+
+/// Returns [`LEARN_PHASE`]; with the `metrics` feature it can be overridden in seconds with the
+/// environment variable `MERC_SATURATION_LEARN_SECONDS`, for experiments.
+fn learn_phase() -> Duration {
+    #[cfg(feature = "metrics")]
+    if let Some(seconds) = std::env::var("MERC_SATURATION_LEARN_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+    {
+        return Duration::from_secs(seconds);
+    }
+    LEARN_PHASE
+}
+
 /// Saturates `states` once, learning on the fly. Returns the result and whether a relation grew.
+/// Fails as soon as `stop` is raised.
 fn saturation_pass<T: GroupLearner + Sync>(
     relations: &LearnedRelations<'_, T>,
     events: &[SaturationEvent],
     event_groups: &[EventGroup],
     states: &LDDFunction,
     root: &Mutex<Option<LDDFunction>>,
+    stop: Option<&AtomicBool>,
 ) -> Result<(LDDFunction, bool), MercError> {
     let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
 
@@ -206,7 +303,12 @@ fn saturation_pass<T: GroupLearner + Sync>(
     let result = states.saturate_with_progress(
         events,
         epoch,
-        |manager, event, set| on_the_fly.relation_for(manager, event, set),
+        |manager, event, set| {
+            if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(MercError::from("the learning phase is over"));
+            }
+            on_the_fly.relation_for(manager, event, set)
+        },
         0,
         |_, _, set| *root.lock() = Some(set.clone()),
     )?;
@@ -299,7 +401,15 @@ impl<T: GroupLearner> OnTheFly<'_, '_, T> {
     /// event's top position. Returns whether the relation grew.
     fn try_learn(&self, manager: &LddManager<'_>, state: &EventGroup, set: &LDDFunction) -> Result<bool, MercError> {
         let projected = match &state.projection_at_top {
-            Some(projection) => LDDFunction::project_edge(manager, set.as_edge(manager), projection.as_edge(manager))?,
+            Some(projection) => {
+                #[cfg(feature = "metrics")]
+                let start = std::time::Instant::now();
+                let projected =
+                    LDDFunction::project_edge(manager, set.as_edge(manager), projection.as_edge(manager))?;
+                #[cfg(feature = "metrics")]
+                self.relations.record_projection(state.group, start.elapsed());
+                projected
+            }
             None if manager.get_node(set.as_edge(manager)).is_terminal(&LDDTerminal::Empty) => return Ok(false),
             None => LDDFunction::empty_vector(manager),
         };

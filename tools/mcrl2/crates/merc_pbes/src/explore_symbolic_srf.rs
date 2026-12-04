@@ -10,6 +10,7 @@ use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLps;
 use merc_symbolic::SymbolicLpsOptions;
+use merc_symbolic::VariableOrder;
 use merc_symbolic::reachability_with_options;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
@@ -48,6 +49,11 @@ pub struct SymbolicPbes {
 /// parameter values it has already learned successors for, instead of re-enumerating them.
 /// `strategy` selects how the transition groups are applied, as for LPS symbolic exploration.
 ///
+/// Without an explicit variable order ([`VariableOrder::None`]) the equation index is stored at the
+/// last level, see [`equation_index_last`]. Every summand reads the equation index, so at the first
+/// level it would be the top position of every transition group, and saturation would then fire all
+/// groups at the root and lose its locality. An explicit or MINCE order is used as given.
+///
 /// Deadlock detection is always requested internally regardless of `strategy`, since the resulting
 /// sinks are needed to build the game; there is no `--detect-deadlocks` flag here, unlike
 /// `merc-sym`/`merc-lps`.
@@ -72,7 +78,13 @@ pub fn explore_pbes_symbolic_game(
          call `SrfPbes::unify_parameters` on it first"
     );
     let lps = PbesSrfLps::new(srf_pbes, rewriter)?;
-    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
+    // [EXPERIMENT: see plan/learn-relations-before-saturation.md]
+    #[cfg(feature = "metrics")]
+    for (position, parameter) in lps.parameters().iter().enumerate() {
+        debug!("parameter {}: {parameter}", position + 1);
+    }
+    let encoding = equation_index_last(encoding, 1 + lps.num_params());
+    let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;
     debug!("{symbolic:?}");
 
     // `with_options` wraps the LPS in a `PermutedLps` to realise `--reorder`, so the equation
@@ -120,6 +132,17 @@ pub fn explore_pbes_symbolic_game(
     })
 }
 
+/// Returns `encoding` where the default order ([`VariableOrder::None`]) is replaced by the order that
+/// stores the equation index (position 0 of the `num_positions` positions) at the last level and
+/// keeps the parameters in their order, i.e. `1 2 … n-1 0`. Other orders are kept unchanged.
+fn equation_index_last(encoding: &SymbolicLpsOptions, num_positions: usize) -> SymbolicLpsOptions {
+    let mut encoding = encoding.clone();
+    if encoding.order == VariableOrder::None {
+        encoding.order = VariableOrder::Explicit((1..num_positions).chain([0]).collect());
+    }
+    encoding
+}
+
 /// Explores a PBES in SRF normal form using symbolic LDD-based reachability, returning only the
 /// reachable states.
 ///
@@ -135,4 +158,28 @@ pub fn explore_pbes_symbolic(
     timing: &Timing,
 ) -> Result<LDDFunction, MercError> {
     Ok(explore_pbes_symbolic_game(storage, srf_pbes, rewriter, encoding, strategy, cached, false, timing)?.vertices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_equation_index_last_replaces_default_order() {
+        let encoding = equation_index_last(&SymbolicLpsOptions::default(), 4);
+        assert_eq!(encoding.order, VariableOrder::Explicit(vec![1, 2, 3, 0]));
+
+        // Without parameters only the equation index remains.
+        let encoding = equation_index_last(&SymbolicLpsOptions::default(), 1);
+        assert_eq!(encoding.order, VariableOrder::Explicit(vec![0]));
+    }
+
+    #[test]
+    fn test_equation_index_last_keeps_explicit_order() {
+        let options = SymbolicLpsOptions {
+            order: VariableOrder::Explicit(vec![0, 2, 1]),
+            ..SymbolicLpsOptions::default()
+        };
+        assert_eq!(equation_index_last(&options, 3).order, options.order);
+    }
 }

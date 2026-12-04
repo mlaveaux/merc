@@ -51,6 +51,7 @@ use merc_pbes::explore_pbes_parallel;
 use merc_pbes::explore_pbes_parallel_impl;
 use merc_pbes::explore_pbes_symbolic;
 use merc_pbes::explore_pbes_symbolic_game;
+use merc_pbes::explore_pbes_symbolic_level_stats;
 use merc_pbes::explore_srf_pbes;
 use merc_pbes::explore_srf_pbes_parallel;
 use merc_pbes::graph_symmetries;
@@ -127,6 +128,9 @@ enum Commands {
     /// Solve a PBES symbolically, by exploring it into a symbolic parity game and solving that
     /// with Zielonka's algorithm.
     SolveSymbolic(SolveSymbolicArgs),
+    /// Explore a PBES symbolically for a bounded number of iterations, and write the number of LDD
+    /// nodes at every level and the values of every parameter in the explored set.
+    LevelStats(LevelStatsArgs),
 }
 
 /// The PBES to read, shared by every subcommand.
@@ -356,6 +360,25 @@ struct ExploreSymbolicArgs {
     symbolic: SymbolicExploreArgs,
 }
 
+/// The PBES to explore for the level statistics, and how its equations are grouped and ordered.
+#[derive(clap::Args, Debug)]
+struct LevelStatsArgs {
+    #[command(flatten)]
+    input: InputArgs,
+
+    #[command(flatten)]
+    symbolic: SymbolicExploreArgs,
+
+    /// Stop after this many iterations. For breadth-first search the explored set then does not
+    /// depend on the variable order.
+    #[arg(long)]
+    max_iterations: usize,
+
+    /// Write the statistics to this file.
+    #[arg(long, value_name = "FILE")]
+    output: PathBuf,
+}
+
 /// The PBES to solve symbolically, and how its equations are grouped and ordered.
 #[derive(clap::Args, Debug)]
 struct SolveSymbolicArgs {
@@ -443,6 +466,7 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
             Commands::ExploreSymbolic(args) => handle_explore_symbolic(cli, args, timing, preprocess)?,
             Commands::Solve(args) => handle_solve(args, cli.rewriter, timing, preprocess)?,
             Commands::SolveSymbolic(args) => handle_solve_symbolic(cli, args, timing, preprocess)?,
+            Commands::LevelStats(args) => handle_level_stats(cli, args, timing, preprocess)?,
         }
     }
 
@@ -710,6 +734,51 @@ fn handle_explore_symbolic(
         timing,
     )?;
     println!("Number of states: {}", ldd_len(&states, &mut LddLenCache::new()));
+    Ok(())
+}
+
+/// Handles the level-stats command: explores a PBES symbolically for `--max-iterations` iterations
+/// and writes, in plain text, the node counts per level after every iteration and the values of
+/// every level of the explored set.
+fn handle_level_stats(cli: &Cli, args: &LevelStatsArgs, timing: &Timing, preprocess: bool) -> Result<(), MercError> {
+    let pbes = args.input.read_symbolic(timing, preprocess)?;
+    let storage = cli.oxidd.init_ldd_manager();
+    let encoding = args.symbolic.encoding()?;
+    let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
+    let srf_pbes = args.symbolic.build_srf(&pbes)?;
+    let stats = explore_pbes_symbolic_level_stats(
+        &storage,
+        srf_pbes,
+        rewriter,
+        &encoding,
+        args.symbolic.exploration.strategy,
+        args.max_iterations,
+        timing,
+    )?;
+
+    let mut out = std::io::BufWriter::new(File::create(&args.output)?);
+    writeln!(
+        out,
+        "iterations {} complete {} states {}",
+        stats.iterations, stats.complete, stats.states
+    )?;
+    for (iteration, nodes) in stats.nodes_per_iteration.iter().enumerate() {
+        let nodes: Vec<String> = nodes.iter().map(|n| n.to_string()).collect();
+        writeln!(out, "nodes {} {}", iteration + 1, nodes.join(" "))?;
+    }
+    for (level, stats) in stats.levels.iter().enumerate() {
+        writeln!(
+            out,
+            "level {level} position {} nodes {} values {}",
+            stats.position,
+            stats.nodes,
+            stats.values.len()
+        )?;
+        for value in &stats.values {
+            writeln!(out, "  {value}")?;
+        }
+    }
+    info!("Level statistics written to '{}'", args.output.display());
     Ok(())
 }
 

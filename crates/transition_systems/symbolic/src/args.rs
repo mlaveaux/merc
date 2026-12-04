@@ -131,6 +131,8 @@ mod cli {
         /// Reorder the parameters before exploring: 'mince' runs the MINCE algorithm, which requires
         /// the KaHyPar tool, or an explicit order can be given as a whitespace separated string of
         /// numbers. The reachable states are unaffected, only the size of the decision diagrams.
+        /// Without this option the parameters keep their order, except that for a PBES the equation
+        /// index (position 0) is stored last.
         #[arg(long, default_value_t = Order::None, value_parser = parse_order)]
         reorder: Order,
 

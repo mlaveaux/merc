@@ -469,6 +469,17 @@ impl PbesSrfLps {
         self.num_params
     }
 
+    /// Returns the pretty printed data expression that the value index `index` of a data parameter
+    /// position stands for, or `None` if no such value has been interned.
+    pub fn value_text(&self, index: usize) -> Option<String> {
+        self.value_mapping.get_by_index(index).map(|value| value.pretty_print())
+    }
+
+    /// Returns the name of the equation with index `equation_index`, the value of state position 0.
+    pub fn equation_name(&self, equation_index: usize) -> String {
+        self.srf.equations()[equation_index].variable().name().to_string()
+    }
+
     /// The `(Player, Priority)` of every equation, indexed by equation index.
     ///
     /// This is the same information `LPS::state_info` reports per-state, exposed directly so the

@@ -1,6 +1,19 @@
 //! The relations of the transition groups during one exploration run, see [`LearnedRelations`].
 
 use std::fmt;
+#[cfg(feature = "metrics")]
+use std::sync::atomic::AtomicU64;
+#[cfg(feature = "metrics")]
+use std::sync::atomic::Ordering;
+#[cfg(feature = "metrics")]
+use std::time::Duration;
+#[cfg(feature = "metrics")]
+use std::time::Instant;
+
+#[cfg(feature = "metrics")]
+use log::info;
+#[cfg(feature = "metrics")]
+use merc_io::LargeFormatter;
 
 use oxidd::Function;
 use oxidd::Manager;
@@ -52,6 +65,60 @@ struct GroupState {
     /// The relation and its domain, the projected states whose transitions are in the relation.
     /// They grow together. The domain stays empty when the domains are not cached.
     learned: Mutex<(LDDFunction, LDDFunction)>,
+
+    #[cfg(feature = "metrics")]
+    stats: LearnStats,
+}
+
+/// What learning did for one group since the counters were last printed, see
+/// [`LearnedRelations::print_learn_stats`].
+#[cfg(feature = "metrics")]
+#[derive(Default)]
+struct LearnStats {
+    /// The projected sets offered to [`LearnedRelations::learn_projected`].
+    projected: AtomicU64,
+
+    /// Of those, the ones contained in the domain, so that nothing was learned.
+    known: AtomicU64,
+
+    /// Of those, the ones that grew the relation; the others only grew the domain.
+    grew: AtomicU64,
+
+    /// The time spent computing the projections, minus the domain when it is cached, see
+    /// [`LearnedRelations::record_projection`].
+    project_ns: AtomicU64,
+
+    /// The time spent subtracting the domain.
+    diff_ns: AtomicU64,
+
+    /// The time spent in the learner.
+    learn_ns: AtomicU64,
+
+    /// The time spent uniting the learned transitions into the relation and the domain.
+    union_ns: AtomicU64,
+}
+
+#[cfg(feature = "metrics")]
+impl LearnStats {
+    /// Returns the counters and resets them: projected, known, grew and the four times.
+    fn take(&self) -> [u64; 7] {
+        [
+            &self.projected,
+            &self.known,
+            &self.grew,
+            &self.project_ns,
+            &self.diff_ns,
+            &self.learn_ns,
+            &self.union_ns,
+        ]
+        .map(|counter| counter.swap(0, Ordering::Relaxed))
+    }
+}
+
+/// Adds the time since `start` to `counter`.
+#[cfg(feature = "metrics")]
+fn add_elapsed(counter: &AtomicU64, start: Instant) {
+    counter.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
 }
 
 impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
@@ -88,6 +155,8 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
                         Ok(GroupState {
                             projection,
                             learned: Mutex::new((group.relation().clone(), domain)),
+                            #[cfg(feature = "metrics")]
+                            stats: LearnStats::default(),
                         })
                     })
                     .collect::<Result<_, _>>()?,
@@ -95,6 +164,15 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         };
 
         Ok(Self { metas, state })
+    }
+
+    /// Returns the relations learned so far as fixed relations, which learn nothing more and are
+    /// read without a lock. Learning continues in `self`.
+    pub fn freeze(&self) -> Self {
+        Self {
+            metas: self.metas.clone(),
+            state: State::Fixed((0..self.metas.len()).map(|group| self.relation(group)).collect()),
+        }
     }
 
     /// Returns whether the relations are learned, i.e. whether there is a learner.
@@ -139,9 +217,60 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
             return Ok(false);
         };
         states.with_manager_shared(|manager, states| {
+            #[cfg(feature = "metrics")]
+            let start = Instant::now();
             let projected = LDDFunction::project_edge(manager, states, projection.as_edge(manager))?;
+            #[cfg(feature = "metrics")]
+            self.record_projection(group, start.elapsed());
             self.learn_projected(manager, group, &projected)
         })
+    }
+
+    /// Adds `elapsed`, the time spent projecting a set for `group`, to its statistics.
+    #[cfg(feature = "metrics")]
+    pub fn record_projection(&self, group: usize, elapsed: Duration) {
+        if let State::Learning { groups, .. } = &self.state {
+            groups[group]
+                .stats
+                .project_ns
+                .fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Prints what learning did since the last call, in total and for the groups that took the most
+    /// time, and resets the counters.
+    #[cfg(feature = "metrics")]
+    pub fn print_learn_stats(&self) {
+        let State::Learning { groups, .. } = &self.state else {
+            return;
+        };
+
+        let mut per_group: Vec<(usize, [u64; 7])> = groups.iter().map(|state| state.stats.take()).enumerate().collect();
+        let mut total = [0u64; 7];
+        for (_, stats) in &per_group {
+            for (sum, value) in total.iter_mut().zip(stats) {
+                *sum += value;
+            }
+        }
+
+        let line = |stats: &[u64; 7]| {
+            format!(
+                "projected {}, known {}, grew {}; ms: project {}, diff {}, learn {}, union {}",
+                LargeFormatter(stats[0]),
+                LargeFormatter(stats[1]),
+                LargeFormatter(stats[2]),
+                stats[3] / 1_000_000,
+                stats[4] / 1_000_000,
+                stats[5] / 1_000_000,
+                stats[6] / 1_000_000,
+            )
+        };
+        info!("learning: {}", line(&total));
+
+        per_group.sort_by_key(|(_, stats)| std::cmp::Reverse(stats[3..].iter().sum::<u64>()));
+        for (group, stats) in per_group.iter().take(5).filter(|(_, stats)| stats[0] > 0) {
+            info!("learning group {group}: {}", line(stats));
+        }
     }
 
     /// Learns the transitions of `group` from the projected states `projected` (over the read
@@ -165,21 +294,36 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         };
 
         let state = &groups[group];
+        #[cfg(feature = "metrics")]
+        state.stats.projected.fetch_add(1, Ordering::Relaxed);
 
         // The new projected states to learn, which for caching is only the not
         // yet seen values.
+        #[cfg(feature = "metrics")]
+        let start = Instant::now();
         let new = if *cached {
             let domain = state.learned.lock().1.clone();
             LDDFunction::diff_edge(manager, 0, projected.as_edge(manager), domain.as_edge(manager))?
         } else {
             projected.clone()
         };
+        #[cfg(feature = "metrics")]
+        add_elapsed(&state.stats.diff_ns, start);
 
         if manager.get_node(new.as_edge(manager)).is_terminal(&LDDTerminal::Empty) {
+            #[cfg(feature = "metrics")]
+            state.stats.known.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         }
 
+        #[cfg(feature = "metrics")]
+        let start = Instant::now();
         let transitions = learner.learn(group, &new)?;
+        #[cfg(feature = "metrics")]
+        add_elapsed(&state.stats.learn_ns, start);
+
+        #[cfg(feature = "metrics")]
+        let start = Instant::now();
 
         // No lock is held during an LDD operation, which can wait for the pool. When another
         // worker extended the relation in the meantime, unite again with its result. The domain is
@@ -198,6 +342,13 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
             if learned.0 == relation && learned.1 == domain {
                 let grew = grown_relation != relation;
                 *learned = (grown_relation, grown_domain);
+                #[cfg(feature = "metrics")]
+                {
+                    add_elapsed(&state.stats.union_ns, start);
+                    if grew {
+                        state.stats.grew.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 return Ok(grew);
             }
         }

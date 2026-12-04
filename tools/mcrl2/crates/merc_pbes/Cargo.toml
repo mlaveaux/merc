@@ -7,7 +7,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-metrics = ["merc_explore/metrics"]
+metrics = ["merc_explore/metrics", "merc_symbolic/metrics"]
 
 [dependencies]
 mcrl2.workspace = true

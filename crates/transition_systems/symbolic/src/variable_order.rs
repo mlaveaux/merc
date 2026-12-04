@@ -85,7 +85,8 @@ impl VariableOrder {
 /// [`Order::resolve`], when [`Self::Mince`] is actually selected.
 #[derive(Debug, Clone)]
 pub enum Order {
-    /// Do not reorder the parameters, the default.
+    /// Do not reorder the parameters, the default. Symbolic PBES exploration still stores the equation
+    /// index at the last level for this order.
     None,
 
     /// The MINCE algorithm for reordering parameters, requires the 'kahypar' tool.

@@ -53,18 +53,22 @@ fn count(ldd: &LDDFunction) -> usize {
 }
 
 /// All exploration strategies; every one of them must compute the same reachable set.
-const ALL_STRATEGIES: [ExplorationStrategy; 5] = [
+const ALL_STRATEGIES: [ExplorationStrategy; 6] = [
     ExplorationStrategy::BreadthFirst,
     ExplorationStrategy::Chaining,
     ExplorationStrategy::Fixpoint,
     ExplorationStrategy::FixpointChaining,
     ExplorationStrategy::Saturation,
+    ExplorationStrategy::SaturationRounds,
 ];
 
 /// Whether the strategy alternates learning and applying the relations in rounds, so that it only
 /// knows it is done after a round that changes nothing.
 fn learns_in_rounds(strategy: ExplorationStrategy) -> bool {
-    strategy == ExplorationStrategy::Saturation
+    matches!(
+        strategy,
+        ExplorationStrategy::Saturation | ExplorationStrategy::SaturationRounds
+    )
 }
 
 /// Runs [reachability_with_options] on `lts`.

@@ -86,7 +86,16 @@ where
                 ldd_len(&todo, &mut len_cache)
             );
 
-            let (todo1, step_deadlocks) = step(storage, lts, relations, &todo, options, timing, &step_progress)?;
+            let (todo1, step_deadlocks) = step(
+                storage,
+                lts,
+                relations,
+                &todo,
+                options,
+                timing,
+                &step_progress,
+                &mut len_cache,
+            )?;
 
             trace!("todo1 = {}", LddDisplay::new(&todo1));
 
@@ -136,6 +145,7 @@ where
 ///
 /// For the chaining and fixpoint strategies a single step can be a fixpoint computation that takes
 /// arbitrarily long, so `progress` reports `(group, frontier size)` while that fixpoint is computed.
+#[allow(clippy::too_many_arguments)]
 fn step<L: SymbolicLPS, T: GroupLearner + Sync>(
     storage: &LDDManagerRef,
     lts: &L,
@@ -144,6 +154,7 @@ fn step<L: SymbolicLPS, T: GroupLearner + Sync>(
     options: &ReachabilityOptions,
     timing: &Timing,
     progress: &TimeProgress<(usize, SatCount)>,
+    len_cache: &mut LddLenCache,
 ) -> Result<(LDDFunction, LDDFunction), MercError> {
     // We only print a message when this step takes a significant amount of time.
     progress.reset();
@@ -204,7 +215,7 @@ fn step<L: SymbolicLPS, T: GroupLearner + Sync>(
             // Only chaining accumulates the frontier across groups; for breadth-first every group
             // starts from `todo` again and the per-iteration progress already covers it.
             if chaining && progress.is_due() {
-                progress.print((i, ldd_len(&todo1, &mut LddLenCache::new())));
+                progress.print((i, ldd_len(&todo1, len_cache)));
             }
         }
 
@@ -229,7 +240,7 @@ fn step<L: SymbolicLPS, T: GroupLearner + Sync>(
                 }
 
                 if progress.is_due() {
-                    progress.print((i, ldd_len(&todo1, &mut LddLenCache::new())));
+                    progress.print((i, ldd_len(&todo1, len_cache)));
                 }
             }
 
@@ -254,7 +265,7 @@ fn step<L: SymbolicLPS, T: GroupLearner + Sync>(
                     }
 
                     if progress.is_due() {
-                        progress.print((i, ldd_len(&todo1, &mut LddLenCache::new())));
+                        progress.print((i, ldd_len(&todo1, len_cache)));
                     }
                 }
             }

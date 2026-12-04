@@ -9,6 +9,7 @@ use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::LddLenCache;
 use merc_symbolic::SymbolicLpsOptions;
+use merc_symbolic::VariableOrder;
 use merc_symbolic::ldd_len;
 use merc_utilities::Timing;
 use merc_vpg::PG;
@@ -102,4 +103,52 @@ fn test_symbolic_b_text_pbes() {
 #[cfg_attr(miri, ignore)]
 fn test_symbolic_c_text_pbes() {
     assert_symbolic_matches_explicit("../../../../examples/pbes/c.text.pbes");
+}
+
+/// Explores `pbes` symbolically with the given variable `order` and returns the number of reachable
+/// states.
+fn symbolic_state_count(pbes: &Pbes, order: VariableOrder) -> u128 {
+    let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+    let mut srf = SrfPbes::from(pbes).expect("Failed to convert to SRF");
+    srf.unify_parameters(true, false).expect("Failed to unify parameters");
+    let rewriter =
+        DataRewriter::new(&srf.data_specification(), RewriteStrategy::default()).expect("the rewriter should be built");
+    let options = SymbolicLpsOptions {
+        order,
+        ..SymbolicLpsOptions::default()
+    };
+    let states = explore_pbes_symbolic(
+        &storage,
+        srf,
+        rewriter,
+        &options,
+        SymbolicExplorationStrategy::Saturation,
+        false,
+        &Timing::new(),
+    )
+    .expect("Failed to explore PBES symbolically");
+    ldd_len(&states, &mut LddLenCache::new())
+        .exact()
+        .expect("The number of states fits in a u128")
+}
+
+/// The default order stores the equation index at the last level instead of the first; this must not
+/// change the reachable states compared to the identity order, which keeps it at the first level.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_symbolic_default_order_matches_identity_order() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../examples/pbes/c.text.pbes");
+    let pbes = Pbes::from_text_file(path.to_str().unwrap()).expect("Failed to read text PBES");
+
+    let mut srf = SrfPbes::from(&pbes).expect("Failed to convert to SRF");
+    srf.unify_parameters(true, false).expect("Failed to unify parameters");
+    let num_positions = 1 + srf.equations()[0].variable().parameters().iter().count();
+    assert!(num_positions > 1, "the example should have parameters to reorder");
+
+    let identity = VariableOrder::Explicit((0..num_positions).collect());
+    assert_eq!(
+        symbolic_state_count(&pbes, VariableOrder::None),
+        symbolic_state_count(&pbes, identity),
+        "the equation index order changed the reachable states"
+    );
 }
