@@ -92,6 +92,16 @@ impl Sylvan {
         INITIALISED.get().expect("a Sylvan token implies initialisation")
     }
 
+    /// Runs `f` on a Lace worker. Every operation inside `f` is then a direct call, whereas an
+    /// operation from another thread is submitted as a task of its own, behind a lock that all
+    /// outside threads share. Algorithms that apply many operations should therefore run inside
+    /// one call of `enter`.
+    ///
+    /// `f` runs on another thread, and a panic in it is propagated to the caller.
+    pub fn enter<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        run_value(f)
+    }
+
     /// The empty set `∅`, which contains no vectors.
     pub fn empty_set(&self) -> Ldd {
         Ldd::new(LDD_FALSE)
@@ -299,7 +309,16 @@ fn run(f: impl FnOnce() -> ffi::MDD) -> Ldd {
 }
 
 /// Runs `f` on a Lace worker, and returns its result. Panics in `f` are propagated.
+///
+/// On a worker (inside [`Sylvan::enter`], or inside a callback of Sylvan) this is a plain call: no
+/// lock and no task submission. From any other thread it submits one task, which costs a lock and a
+/// wake up of a worker, so algorithms should [`Sylvan::enter`] once instead of paying that per operation.
 fn run_value<R, F: FnOnce() -> R>(f: F) -> R {
+    // SAFETY: Only reads a thread local of Lace.
+    if unsafe { ffi::lace_is_worker() } != 0 {
+        return f();
+    }
+
     struct Task<F, R> {
         f: Option<F>,
         result: Option<std::thread::Result<R>>,
@@ -368,6 +387,49 @@ mod tests {
         assert_eq!(value, 1);
         assert_eq!(vectors(&down), vec![vec![2], vec![3]]);
         assert!(right.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_enter_runs_operations_directly() {
+        let sylvan = sylvan();
+        let result = sylvan.enter(|| {
+            // Nested use must neither deadlock on the submit lock nor submit again.
+            let inner = sylvan.enter(|| sylvan.singleton(&[1, 2]));
+            inner.union(&sylvan.singleton(&[1, 3])).len()
+        });
+        assert_eq!(result, 2.0);
+    }
+
+    /// Prints the cost of an operation per entry point; run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_entry_points() {
+        let sylvan = sylvan();
+        let n = 100_000u32;
+        let work = |sylvan: &Sylvan| {
+            let mut set = sylvan.empty_set();
+            for i in 0..n {
+                set = set.union(&sylvan.singleton(&[i % 97, i % 13, i]));
+            }
+            set.len()
+        };
+
+        let start = std::time::Instant::now();
+        let outside = work(&sylvan);
+        let outside_time = start.elapsed();
+
+        let start = std::time::Instant::now();
+        let inside = sylvan.enter(|| work(&sylvan));
+        let inside_time = start.elapsed();
+
+        assert_eq!(outside, inside);
+        println!(
+            "{} ops: outside {:?}, inside enter {:?}",
+            2 * n,
+            outside_time,
+            inside_time
+        );
     }
 
     #[test]

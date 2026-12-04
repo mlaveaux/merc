@@ -51,6 +51,13 @@ Sylvan 1.11 and Lace as bundled in `sylvan-sys` 2.0.0.
    an upstream Lace/Sylvan issue worth reporting, and until it is fixed parallel saturation must only
    use the *inside* parallelism of one `lace_run_callback`, which is the design anyway.
 
+5. **Entering Lace per operation is expensive, so the lock must be rare.** 200 000 `singleton` + `union`
+   operations take 12.2 s one by one from an outside thread, and 2.1 s inside a single `Sylvan::enter`
+   (about 50 µs per submission). `run_value` therefore runs directly on a worker, and algorithms use
+   `LddBackend::scope` (Sylvan: `enter`) once. `backend_reachability` does; the explorer cannot yet,
+   because `reachability_with_callback` takes a non-`Send` callback and an `lts` that need not be `Sync`;
+   callers that can, wrap their call in `backend.scope(...)`. Saturation needs no scope: it is one task.
+
 ## 1. `sylvan-sys` (fork `mlaveaux/sylvan-sys`)
 
 Needs write access to that repository; I could only read it. Two changes, in order:

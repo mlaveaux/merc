@@ -191,6 +191,15 @@ pub trait LddBackend: Clone + Send + Sync {
         result
     }
 
+    /// Runs `f`, in a context in which the operations of this backend are cheapest.
+    ///
+    /// Sylvan only runs operations on its worker threads: from any other thread, every operation is
+    /// submitted as a task of its own behind a lock, which costs about 50 µs, so algorithms that apply
+    /// many operations should run inside one `scope`. The default just calls `f`.
+    fn scope<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        f()
+    }
+
     /// Logs backend specific statistics at `info` level, such as the number of nodes. Does nothing by default.
     fn log_statistics(&self) {}
 

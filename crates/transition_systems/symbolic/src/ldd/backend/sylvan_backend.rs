@@ -102,6 +102,10 @@ impl LddBackend for SylvanBackend {
         set.node()
     }
 
+    fn scope<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        self.sylvan.enter(f)
+    }
+
     fn for_each_vector(&self, set: &Ldd, callback: impl FnMut(&[Value])) {
         // Sylvan can enumerate directly, which avoids referencing every node on the way.
         set.for_each_vector(callback);

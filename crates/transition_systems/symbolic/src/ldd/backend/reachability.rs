@@ -20,21 +20,23 @@ pub fn backend_reachability<B: LddBackend>(
     initial: &B::Ldd,
     groups: &[BackendTransitionGroup<B::Ldd>],
 ) -> Result<(B::Ldd, usize), MercError> {
-    let mut states = initial.clone();
-    let mut todo = initial.clone();
-    let mut iterations = 0;
+    backend.scope(|| {
+        let mut states = initial.clone();
+        let mut todo = initial.clone();
+        let mut iterations = 0;
 
-    while !backend.is_empty(&todo) {
-        let mut successors = backend.empty_set();
-        for group in groups {
-            let next = backend.relational_successors(&todo, &group.relation, &group.meta)?;
-            successors = backend.union(&successors, &next)?;
+        while !backend.is_empty(&todo) {
+            let mut successors = backend.empty_set();
+            for group in groups {
+                let next = backend.relational_successors(&todo, &group.relation, &group.meta)?;
+                successors = backend.union(&successors, &next)?;
+            }
+
+            todo = backend.difference(&successors, &states)?;
+            states = backend.union(&states, &todo)?;
+            iterations += 1;
         }
 
-        todo = backend.difference(&successors, &states)?;
-        states = backend.union(&states, &todo)?;
-        iterations += 1;
-    }
-
-    Ok((states, iterations))
+        Ok((states, iterations))
+    })
 }
