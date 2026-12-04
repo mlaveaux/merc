@@ -68,7 +68,11 @@ fn learns_in_rounds(strategy: ExplorationStrategy) -> bool {
 }
 
 /// Runs [reachability_with_options] on `lts`.
-fn reach<L: SymbolicLPS>(manager: &LDDManagerRef, lts: &L, options: &ReachabilityOptions) -> ReachabilityResult {
+fn reach<L: SymbolicLPS<Backend = LDDManagerRef>>(
+    manager: &LDDManagerRef,
+    lts: &L,
+    options: &ReachabilityOptions,
+) -> ReachabilityResult {
     reachability_with_options(manager, lts, options, &Timing::new()).expect("Reachability should work correctly")
 }
 
@@ -98,6 +102,7 @@ struct SylvanLtsWithStates {
 }
 
 impl SymbolicLPS for SylvanLtsWithStates {
+    type Backend = LDDManagerRef;
     type Group = SylvanTransitionGroup;
     type Learner<'a>
         = crate::NoLearner
@@ -309,6 +314,7 @@ struct LineLts {
 }
 
 impl SymbolicLPS for LineLts {
+    type Backend = LDDManagerRef;
     type Group = SylvanTransitionGroup;
     type Learner<'a>
         = crate::NoLearner
@@ -374,7 +380,7 @@ fn explore(manager: &LDDManagerRef, lts: &TestLts, strategy: ExplorationStrategy
 /// The oracle does not use any exploration strategy, nor `relational_product` or `saturate`: the LTS is
 /// converted to an explicit one by [convert_symbolic_lts], which applies the relation vectors to every
 /// individual state.
-fn assert_is_reachable_set<L: SymbolicLTS>(
+fn assert_is_reachable_set<L: SymbolicLTS<Backend = LDDManagerRef>>(
     name: &str,
     manager: &LDDManagerRef,
     lts: &L,

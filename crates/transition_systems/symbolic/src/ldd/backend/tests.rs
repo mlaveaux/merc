@@ -9,11 +9,18 @@ use rand::rngs::StdRng;
 use merc_utilities::random_test;
 
 use crate::BackendTransitionGroup;
+use crate::ExplorationStrategy;
 use crate::LDD_CACHE_CAPACITY;
 use crate::LDD_NODE_CAPACITY;
 use crate::LddBackend;
+use crate::NoLearner;
 use crate::OxiddBackend;
+use crate::ReachabilityOptions;
+use crate::SymbolicLPS;
+use crate::TransitionGroup;
 use crate::backend_reachability;
+use crate::reachability_with_options;
+use merc_utilities::Timing;
 
 use super::Value;
 
@@ -23,7 +30,7 @@ const LENGTH: usize = 4;
 const VALUES: Value = 3;
 
 fn oxidd_backend() -> OxiddBackend {
-    OxiddBackend::new(oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1))
+    oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1)
 }
 
 #[cfg(feature = "sylvan")]
@@ -271,4 +278,164 @@ fn test_sylvan_backend_example() {
 #[cfg(feature = "sylvan")]
 fn test_random_sylvan_backend() {
     check_all(&sylvan_backend(), 100);
+}
+
+/// A fixed transition system over any backend, to run the generic explorer on it.
+struct FixedLps<B: LddBackend> {
+    initial: B::Ldd,
+    groups: Vec<FixedGroup<B>>,
+}
+
+struct FixedGroup<B: LddBackend> {
+    relation: B::Ldd,
+    meta: B::Ldd,
+    read: Vec<u32>,
+    write: Vec<u32>,
+}
+
+impl<B: LddBackend> std::fmt::Debug for FixedGroup<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} -> {:?}", self.read, self.write)
+    }
+}
+
+impl<B: LddBackend> TransitionGroup<B> for FixedGroup<B> {
+    fn relation(&self) -> &B::Ldd {
+        &self.relation
+    }
+
+    fn read_indices(&self) -> &[u32] {
+        &self.read
+    }
+
+    fn write_indices(&self) -> &[u32] {
+        &self.write
+    }
+
+    fn action_label_index(&self) -> Option<usize> {
+        None
+    }
+
+    fn meta(&self) -> &B::Ldd {
+        &self.meta
+    }
+}
+
+impl<B: LddBackend> SymbolicLPS for FixedLps<B> {
+    type Backend = B;
+    type Group = FixedGroup<B>;
+    type Learner<'a>
+        = NoLearner
+    where
+        Self: 'a;
+
+    fn initial_state(&self) -> &B::Ldd {
+        &self.initial
+    }
+
+    fn transition_groups(&self) -> &[FixedGroup<B>] {
+        &self.groups
+    }
+
+    fn group_learner<'a>(&'a self, _storage: &'a B) -> Option<NoLearner> {
+        None
+    }
+}
+
+/// Explores random systems with every strategy that does not need saturation, and compares the
+/// reachable states and the deadlocks to the model.
+fn check_explorer<B: LddBackend>(backend: &B, iterations: usize) {
+    random_test(iterations, |rng| {
+        let initial_model = random_model(rng, LENGTH);
+        let mut groups = Vec::new();
+        let mut models = Vec::new();
+        for _ in 0..rng.random_range(1..4) {
+            let read_positions = random_positions(rng);
+            let write_positions = random_positions(rng);
+            let relation_model = random_model(rng, relation_length(&read_positions, &write_positions));
+            groups.push(FixedGroup {
+                relation: build(backend, &relation_model),
+                meta: backend.relation_meta(&read_positions, &write_positions).unwrap().meta,
+                read: read_positions.iter().map(|i| *i as u32).collect(),
+                write: write_positions.iter().map(|i| *i as u32).collect(),
+            });
+            models.push((relation_model, read_positions, write_positions));
+        }
+        let lps = FixedLps {
+            initial: build(backend, &initial_model),
+            groups,
+        };
+
+        let mut expected = initial_model;
+        let mut todo = expected.clone();
+        while !todo.is_empty() {
+            let mut next = Model::new();
+            for (relation, read_positions, write_positions) in &models {
+                next.extend(model_successors(&todo, relation, read_positions, write_positions));
+            }
+            todo = next.difference(&expected).cloned().collect();
+            expected.extend(todo.iter().cloned());
+        }
+        let deadlocks: Model = expected
+            .iter()
+            .filter(|state| {
+                let single: Model = std::iter::once((*state).clone()).collect();
+                models
+                    .iter()
+                    .all(|(relation, read, write)| model_successors(&single, relation, read, write).is_empty())
+            })
+            .cloned()
+            .collect();
+
+        for strategy in [
+            ExplorationStrategy::BreadthFirst,
+            ExplorationStrategy::Chaining,
+            ExplorationStrategy::Fixpoint,
+            ExplorationStrategy::FixpointChaining,
+        ] {
+            let options = ReachabilityOptions {
+                strategy,
+                detect_deadlocks: true,
+                cached: false,
+            };
+            let result = reachability_with_options(backend, &lps, &options, &Timing::new()).unwrap();
+            assert!(result.complete);
+            assert_eq!(read(backend, &result.states), expected, "{strategy:?}");
+            assert_eq!(
+                read(backend, result.deadlocks.as_ref().unwrap()),
+                deadlocks,
+                "{strategy:?}"
+            );
+        }
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_explorer_oxidd_backend() {
+    check_explorer(&oxidd_backend(), 50);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+#[cfg(feature = "sylvan")]
+fn test_explorer_sylvan_backend() {
+    check_explorer(&sylvan_backend(), 50);
+}
+
+/// A backend without saturation reports it, instead of giving a wrong answer.
+#[test]
+#[cfg_attr(miri, ignore)]
+#[cfg(feature = "sylvan")]
+fn test_saturation_is_unsupported_on_sylvan() {
+    let backend = sylvan_backend();
+    let lps = FixedLps::<crate::SylvanBackend> {
+        initial: backend.singleton(&[0]).unwrap(),
+        groups: Vec::new(),
+    };
+    let options = ReachabilityOptions {
+        strategy: ExplorationStrategy::Saturation,
+        ..Default::default()
+    };
+    assert!(reachability_with_options(&backend, &lps, &options, &Timing::new()).is_err());
 }

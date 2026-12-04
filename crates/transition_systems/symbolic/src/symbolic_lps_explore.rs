@@ -285,6 +285,7 @@ where
     L::Value: Send,
     L::Label: Send,
 {
+    type Backend = oxidd::ldd::LDDManagerRef;
     type Group = SymbolicLpsGroup;
     type Learner<'a>
         = ParallelLearner<'a, L>

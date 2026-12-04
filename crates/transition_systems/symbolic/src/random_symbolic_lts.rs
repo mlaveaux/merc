@@ -132,6 +132,7 @@ struct ExplorationLps {
 }
 
 impl SymbolicLPS for ExplorationLps {
+    type Backend = oxidd::ldd::LDDManagerRef;
     type Group = SummandGroup;
     type Learner<'a>
         = crate::NoLearner

@@ -1,6 +1,5 @@
 use std::ops::ControlFlow;
 
-use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
 
 use merc_data::DataExpression;
@@ -8,6 +7,8 @@ use merc_lts::TransitionLabel;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
+use crate::LddBackend;
+use crate::LddOf;
 use crate::SymbolicLPS;
 
 mod learned;
@@ -23,7 +24,7 @@ pub trait SymbolicLTS: SymbolicLPS {
     type Label: TransitionLabel;
 
     /// Returns the LDD representing the set of states.
-    fn states(&self) -> &LDDFunction;
+    fn states(&self) -> &LddOf<Self::Backend>;
 
     /// Returns the action labels for the LTS.
     fn action_labels(&self) -> &[Self::Label];
@@ -71,16 +72,16 @@ pub struct ReachabilityOptions {
 }
 
 /// The result of a reachability run.
-pub struct ReachabilityResult {
+pub struct ReachabilityResult<B: LddBackend = LDDManagerRef> {
     /// The set of reachable states.
-    pub states: LDDFunction,
+    pub states: B::Ldd,
 
     /// The deadlock states (reachable states with no outgoing transition), or `None` when
     /// [ReachabilityOptions::detect_deadlocks] was not requested.
     ///
     /// If the exploration was stopped early (see [ReachabilityResult::complete]), these are only the
     /// deadlocks among the states that were explored, and saturation finds none.
-    pub deadlocks: Option<LDDFunction>,
+    pub deadlocks: Option<B::Ldd>,
 
     /// Whether the fixpoint was reached. This is `false` if the callback of
     /// [reachability_with_callback] stopped the exploration first, in which case
@@ -91,13 +92,13 @@ pub struct ReachabilityResult {
     /// of [`SymbolicLPS::transition_groups`]. When the exploration was not
     /// [complete](ReachabilityResult::complete), a learned relation only covers the states that
     /// were learned from.
-    pub groups: Vec<ExploredGroup>,
+    pub groups: Vec<ExploredGroup<B>>,
 }
 
 /// What a strategy computes; [reachability_with_callback] adds the learned relations.
-struct Explored {
-    states: LDDFunction,
-    deadlocks: Option<LDDFunction>,
+struct Explored<B: LddBackend> {
+    states: B::Ldd,
+    deadlocks: Option<B::Ldd>,
     complete: bool,
 }
 
@@ -106,20 +107,20 @@ struct Explored {
 /// Uses the default [ReachabilityOptions]; see [reachability_with_options] for strategies and
 /// deadlock detection. Returns only the reachable states.
 pub fn reachability<L: SymbolicLPS>(
-    storage: &LDDManagerRef,
+    storage: &L::Backend,
     lts: &L,
     timing: &Timing,
-) -> Result<LDDFunction, MercError> {
+) -> Result<LddOf<L::Backend>, MercError> {
     Ok(reachability_with_options(storage, lts, &ReachabilityOptions::default(), timing)?.states)
 }
 
 /// Performs reachability analysis using the given initial state, transitions and [ReachabilityOptions].
 pub fn reachability_with_options<L: SymbolicLPS>(
-    storage: &LDDManagerRef,
+    storage: &L::Backend,
     lts: &L,
     options: &ReachabilityOptions,
     timing: &Timing,
-) -> Result<ReachabilityResult, MercError> {
+) -> Result<ReachabilityResult<L::Backend>, MercError> {
     reachability_with_callback(storage, lts, options, timing, |_, _| ControlFlow::Continue(()))
 }
 
@@ -137,13 +138,13 @@ pub fn reachability_with_options<L: SymbolicLPS>(
 ///
 /// The transition relations are learned with the [`SymbolicLPS::group_learner`] of `lts`, if it has
 /// one, and returned in [ReachabilityResult::groups]; the relations of `lts` are not changed.
-pub fn reachability_with_callback<L: SymbolicLPS, F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
-    storage: &LDDManagerRef,
+pub fn reachability_with_callback<L: SymbolicLPS, F: FnMut(usize, &LddOf<L::Backend>) -> ControlFlow<()>>(
+    storage: &L::Backend,
     lts: &L,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
-) -> Result<ReachabilityResult, MercError> {
+) -> Result<ReachabilityResult<L::Backend>, MercError> {
     let learner = lts.group_learner(storage);
 
     // Saturation always caches the domains: without it, a group would enumerate the same
@@ -174,14 +175,15 @@ pub fn reachability_with_callback<L: SymbolicLPS, F: FnMut(usize, &LDDFunction) 
 /// Removes from `deadlocks` every state that has a transition into `todo1` with `relation`, i.e.
 /// every state that is not actually a deadlock with respect to that group. Uses the relational
 /// predecessor (the inverse of the relational product) restricted to the current deadlock candidates.
-pub(crate) fn remove_states_with_successor(
-    todo1: &LDDFunction,
-    relation: &LDDFunction,
-    meta: &LDDFunction,
-    deadlocks: &LDDFunction,
-) -> Result<LDDFunction, MercError> {
-    let with_successor = todo1.relational_predecessors(relation, meta, deadlocks)?;
-    Ok(deadlocks.diff(&with_successor)?)
+pub(crate) fn remove_states_with_successor<B: LddBackend>(
+    backend: &B,
+    todo1: &B::Ldd,
+    relation: &B::Ldd,
+    meta: &B::Ldd,
+    deadlocks: &B::Ldd,
+) -> Result<B::Ldd, MercError> {
+    let with_successor = backend.relational_predecessors(todo1, relation, meta, deadlocks)?;
+    backend.difference(deadlocks, &with_successor)
 }
 
 #[cfg(test)]

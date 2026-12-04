@@ -33,7 +33,7 @@ use crate::ldd_len;
 /// is then the single default label provided by the caller.
 pub fn convert_symbolic_lts<B, L>(manager: &LDDManagerRef, output: &mut B, lts: &L) -> Result<B::LTS, MercError>
 where
-    L: SymbolicLTS,
+    L: SymbolicLTS<Backend = LDDManagerRef>,
     B: LtsBuilder<L::Label>,
 {
     // Compute for every read and write index its position in the transition vector.

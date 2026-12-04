@@ -3,6 +3,8 @@ use merc_sylvan::Sylvan;
 use merc_sylvan::SylvanConfig;
 use merc_utilities::MercError;
 
+use crate::SatCount;
+
 use super::BackendRelationMeta;
 use super::LddBackend;
 use super::Value;
@@ -27,6 +29,7 @@ impl SylvanBackend {
 
 impl LddBackend for SylvanBackend {
     type Ldd = Ldd;
+    type LenCache = ();
 
     fn empty_set(&self) -> Ldd {
         self.sylvan.empty_set()
@@ -83,6 +86,16 @@ impl LddBackend for SylvanBackend {
 
     fn len(&self, set: &Ldd) -> f64 {
         set.len()
+    }
+
+    fn len_cached(&self, set: &Ldd, _cache: &mut ()) -> SatCount {
+        // Sylvan counts in a double, which is exact up to 2^53.
+        let count = set.len();
+        if count < (1u64 << 53) as f64 {
+            SatCount::Exact(count as u128)
+        } else {
+            SatCount::Approximate(count)
+        }
     }
 
     fn node(&self, set: &Ldd) -> Option<(Value, Ldd, Ldd)> {

@@ -76,7 +76,7 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     ///
     /// Fails if `manager_bdd` already holds variables, since a BDD manager can only hold the
     /// variables for a single symbolic LTS.
-    pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L>>(
+    pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L, Backend = oxidd::ldd::LDDManagerRef>>(
         manager: &LDDManagerRef,
         manager_bdd: &BDDManagerRef,
         lts: &LS,

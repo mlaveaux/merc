@@ -2,35 +2,32 @@
 
 use std::fmt;
 
-use oxidd::Function;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
-use oxidd_rules_ldd::LDDTerminal;
 use parking_lot::Mutex;
 
 use merc_utilities::MercError;
 
 use crate::GroupLearner;
+use crate::LddBackend;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
-use crate::ldd::LddManager;
 
 /// The relations of the transition groups of a [`SymbolicLPS`] during one exploration run, learned
 /// with its [`GroupLearner`] if it has one.
 ///
 /// This is the only place where transitions are learned, for every strategy. Every method takes
 /// `&self` and can be called from every worker, also concurrently.
-pub(super) struct LearnedRelations<'a, T> {
+pub(super) struct LearnedRelations<'a, B: LddBackend, T> {
+    backend: B,
+
     /// The relational product meta of every group.
-    metas: Vec<LDDFunction>,
-    state: State<'a, T>,
+    metas: Vec<B::Ldd>,
+    state: State<'a, B, T>,
 }
 
-enum State<'a, T> {
+enum State<'a, B: LddBackend, T> {
     /// There is no learner: the relations of the groups as given, read without a lock.
-    Fixed(Vec<LDDFunction>),
+    Fixed(Vec<B::Ldd>),
 
     /// The relations are learned with `learner`.
     Learning {
@@ -40,21 +37,21 @@ enum State<'a, T> {
         /// before are learned.
         cached: bool,
 
-        groups: Vec<GroupState>,
+        groups: Vec<GroupState<B>>,
     },
 }
 
 /// The learning state of one group.
-struct GroupState {
+struct GroupState<B: LddBackend> {
     /// The projection meta that selects the read indices of the group from a full state.
-    projection: LDDFunction,
+    projection: B::Ldd,
 
     /// The relation and its domain, the projected states whose transitions are in the relation.
     /// They grow together. The domain stays empty when the domains are not cached.
-    learned: Mutex<(LDDFunction, LDDFunction)>,
+    learned: Mutex<(B::Ldd, B::Ldd)>,
 }
 
-impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
+impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
     /// Starts from the relations of the groups of `lts`, learning with `learner` if there is one.
     ///
     /// When `cached` is set, a group remembers the projections of the states it has already learned
@@ -62,8 +59,8 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
     /// Since the relation is projected on the read parameters, a state whose read projection is
     /// already in the domain cannot contribute a transition that is not in the relation yet, so this
     /// does not change the learned relation; it only trades memory for enumeration work.
-    pub fn new<L: SymbolicLPS>(
-        storage: &LDDManagerRef,
+    pub fn new<L: SymbolicLPS<Backend = B>>(
+        storage: &B,
         lts: &L,
         learner: Option<&'a T>,
         cached: bool,
@@ -78,13 +75,10 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
                 cached,
                 groups: groups
                     .iter()
-                    .map(|group| -> Result<GroupState, MercError> {
-                        let (projection, domain) = storage.with_manager_shared(|m| -> Result<_, MercError> {
-                            Ok((
-                                LDDFunction::projection_meta(m, group.read_indices())?,
-                                LDDFunction::empty_set(m),
-                            ))
-                        })?;
+                    .map(|group| -> Result<GroupState<B>, MercError> {
+                        let read: Vec<usize> = group.read_indices().iter().map(|i| *i as usize).collect();
+                        let projection = storage.projection_meta(&read)?;
+                        let domain = storage.empty_set();
                         Ok(GroupState {
                             projection,
                             learned: Mutex::new((group.relation().clone(), domain)),
@@ -94,7 +88,11 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
             },
         };
 
-        Ok(Self { metas, state })
+        Ok(Self {
+            backend: storage.clone(),
+            metas,
+            state,
+        })
     }
 
     /// Returns whether the relations are learned, i.e. whether there is a learner.
@@ -112,7 +110,7 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
     }
 
     /// Returns the current relation of `group`.
-    pub fn relation(&self, group: usize) -> LDDFunction {
+    pub fn relation(&self, group: usize) -> B::Ldd {
         match &self.state {
             State::Fixed(relations) => relations[group].clone(),
             State::Learning { groups, .. } => groups[group].learned.lock().0.clone(),
@@ -120,13 +118,13 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
     }
 
     /// Returns the relational product meta of `group`.
-    pub fn meta(&self, group: usize) -> &LDDFunction {
+    pub fn meta(&self, group: usize) -> &B::Ldd {
         &self.metas[group]
     }
 
     /// Returns the projection meta that selects the read indices of `group` from a full state, or
     /// `None` when nothing is learned.
-    pub fn projection(&self, group: usize) -> Option<&LDDFunction> {
+    pub fn projection(&self, group: usize) -> Option<&B::Ldd> {
         match &self.state {
             State::Fixed(_) => None,
             State::Learning { groups, .. } => Some(&groups[group].projection),
@@ -134,27 +132,19 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
     }
 
     /// Learns the transitions of `group` from the full states `states`, see [`Self::learn_projected`].
-    pub fn learn(&self, group: usize, states: &LDDFunction) -> Result<bool, MercError> {
+    pub fn learn(&self, group: usize, states: &B::Ldd) -> Result<bool, MercError> {
         let Some(projection) = self.projection(group) else {
             return Ok(false);
         };
-        states.with_manager_shared(|manager, states| {
-            let projected = LDDFunction::project_edge(manager, states, projection.as_edge(manager))?;
-            self.learn_projected(manager, group, &projected)
-        })
+        let projected = self.backend.project(states, projection)?;
+        self.learn_projected(group, &projected)
     }
 
     /// Learns the transitions of `group` from the projected states `projected` (over the read
     /// indices of the group) and unites them into its relation. With caching, only the projected
     /// states that are not in the domain are learned. Returns whether the relation grew; without a
-    /// learner this does nothing and returns `false`. The set operations use `manager`, which must
-    /// be the manager of `projected`.
-    pub fn learn_projected(
-        &self,
-        manager: &LddManager<'_>,
-        group: usize,
-        projected: &LDDFunction,
-    ) -> Result<bool, MercError> {
+    /// learner this does nothing and returns `false`.
+    pub fn learn_projected(&self, group: usize, projected: &B::Ldd) -> Result<bool, MercError> {
         let State::Learning {
             learner,
             cached,
@@ -170,12 +160,12 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         // yet seen values.
         let new = if *cached {
             let domain = state.learned.lock().1.clone();
-            LDDFunction::diff_edge(manager, 0, projected.as_edge(manager), domain.as_edge(manager))?
+            self.backend.difference(projected, &domain)?
         } else {
             projected.clone()
         };
 
-        if manager.get_node(new.as_edge(manager)).is_terminal(&LDDTerminal::Empty) {
+        if self.backend.is_empty(&new) {
             return Ok(false);
         }
 
@@ -186,10 +176,9 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         // only extended once the learner succeeded, so a failed call hides no states.
         loop {
             let (relation, domain) = state.learned.lock().clone();
-            let grown_relation =
-                LDDFunction::union_edge(manager, 0, relation.as_edge(manager), transitions.as_edge(manager))?;
+            let grown_relation = self.backend.union(&relation, &transitions)?;
             let grown_domain = if *cached {
-                LDDFunction::union_edge(manager, 0, domain.as_edge(manager), new.as_edge(manager))?
+                self.backend.union(&domain, &new)?
             } else {
                 domain.clone()
             };
@@ -204,8 +193,8 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
     }
 
     /// Returns the groups of `lts` with the relations as they are now.
-    pub fn into_groups<L: SymbolicLPS>(self, lts: &L) -> Vec<ExploredGroup> {
-        let relations: Vec<LDDFunction> = match self.state {
+    pub fn into_groups<L: SymbolicLPS<Backend = B>>(self, lts: &L) -> Vec<ExploredGroup<B>> {
+        let relations: Vec<B::Ldd> = match self.state {
             State::Fixed(relations) => relations,
             State::Learning { groups, .. } => groups.into_iter().map(|state| state.learned.into_inner().0).collect(),
         };
@@ -225,19 +214,30 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
     }
 }
 
+impl<B: LddBackend> Clone for ExploredGroup<B> {
+    fn clone(&self) -> Self {
+        Self {
+            relation: self.relation.clone(),
+            meta: self.meta.clone(),
+            read_indices: self.read_indices.clone(),
+            write_indices: self.write_indices.clone(),
+            action_label_index: self.action_label_index,
+        }
+    }
+}
+
 /// A transition group of a [`SymbolicLPS`] with the relation that exploration learned for it, see
 /// [`crate::ReachabilityResult::groups`].
-#[derive(Clone)]
-pub struct ExploredGroup {
-    relation: LDDFunction,
-    meta: LDDFunction,
+pub struct ExploredGroup<B: LddBackend = LDDManagerRef> {
+    relation: B::Ldd,
+    meta: B::Ldd,
     read_indices: Vec<u32>,
     write_indices: Vec<u32>,
     action_label_index: Option<usize>,
 }
 
-impl TransitionGroup for ExploredGroup {
-    fn relation(&self) -> &LDDFunction {
+impl<B: LddBackend> TransitionGroup<B> for ExploredGroup<B> {
+    fn relation(&self) -> &B::Ldd {
         &self.relation
     }
 
@@ -253,13 +253,13 @@ impl TransitionGroup for ExploredGroup {
         self.action_label_index
     }
 
-    fn meta(&self) -> &LDDFunction {
+    fn meta(&self) -> &B::Ldd {
         &self.meta
     }
 }
 
-// `LDDFunction` does not implement `Debug`, so this cannot be derived.
-impl fmt::Debug for ExploredGroup {
+// The LDDs of a backend need not implement `Debug`, so this cannot be derived.
+impl<B: LddBackend> fmt::Debug for ExploredGroup<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?} -> {:?}", self.read_indices, self.write_indices)
     }

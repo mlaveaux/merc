@@ -86,6 +86,7 @@ impl<L: TransitionLabel> SymbolicLts<L> {
 }
 
 impl<L: TransitionLabel> SymbolicLPS for SymbolicLts<L> {
+    type Backend = oxidd::ldd::LDDManagerRef;
     type Group = SummandGroup;
     type Learner<'a>
         = crate::NoLearner

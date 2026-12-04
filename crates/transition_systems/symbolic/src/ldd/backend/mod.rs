@@ -29,6 +29,8 @@ use std::hash::Hash;
 
 use merc_utilities::MercError;
 
+use crate::SatCount;
+
 mod oxidd_backend;
 mod reachability;
 #[cfg(feature = "sylvan")]
@@ -37,11 +39,15 @@ mod sylvan_backend;
 #[cfg(test)]
 mod tests;
 
-pub use oxidd_backend::OxiddBackend;
+/// The OxiDD backend is its manager handle, so existing code that passes a `&LDDManagerRef` is a backend user.
+pub type OxiddBackend = oxidd::ldd::LDDManagerRef;
 pub use reachability::BackendTransitionGroup;
 pub use reachability::backend_reachability;
 #[cfg(feature = "sylvan")]
 pub use sylvan_backend::SylvanBackend;
+
+/// The type of the LDDs of the backend `B`.
+pub type LddOf<B> = <B as LddBackend>::Ldd;
 
 /// The value stored at a single position of an LDD vector.
 pub type Value = u32;
@@ -58,10 +64,30 @@ pub struct BackendRelationMeta<L> {
     pub write_positions: Vec<usize>,
 }
 
+/// Provides the relation of a saturation event for a node, see [`LddBackend::saturate`].
+pub type RelationCallback<'a, L> = dyn Fn(usize, &L) -> Result<L, MercError> + Sync + 'a;
+
+/// Reports the states that saturation found so far, see [`LddBackend::saturate`].
+pub type ProgressCallback<'a, L> = dyn Fn(&L) + Sync + 'a;
+
+/// A saturation event: a group of transitions that saturation fires on nodes at its `top` position.
+///
+/// See [`LddBackend::saturate`].
+pub struct SaturationEvent<L> {
+    /// The relation meta of the group, see [`LddBackend::relation_meta`], from position 0.
+    pub meta: L,
+
+    /// The first position that the group reads or writes. The relation is fired on nodes at this position.
+    pub top: usize,
+}
+
 /// The operations on LDDs that the symbolic algorithms use, see the [module documentation](self).
 pub trait LddBackend: Clone + Send + Sync {
     /// A set of vectors, or a meta description. Cloning is cheap and equal sets are equal values.
     type Ldd: Clone + Eq + Hash + Send + Sync;
+
+    /// Remembers the counts of nodes between calls of [`LddBackend::len_cached`].
+    type LenCache: Default + Send;
 
     /// The empty set `∅`.
     fn empty_set(&self) -> Self::Ldd;
@@ -117,6 +143,10 @@ pub trait LddBackend: Clone + Send + Sync {
     /// Returns the number of vectors in `set`, as an approximation for large sets.
     fn len(&self, set: &Self::Ldd) -> f64;
 
+    /// Returns the number of vectors in `set`, exact as long as it comfortably fits in 128 bits. The cache can be
+    /// reused for other sets, and makes counting a slightly changed set incremental.
+    fn len_cached(&self, set: &Self::Ldd, cache: &mut Self::LenCache) -> SatCount;
+
     /// Returns `(value, down, right)` of the root node of `set`, or `None` for the empty set and the empty
     /// vector.
     ///
@@ -146,6 +176,66 @@ pub trait LddBackend: Clone + Send + Sync {
         }
 
         visit(self, set, &mut Vec::new(), &mut callback);
+    }
+
+    /// Formats `set` for trace messages, which can be large: only called when the message is enabled.
+    fn describe(&self, set: &Self::Ldd) -> String {
+        let mut result = String::from("{");
+        self.for_each_vector(set, |vector| {
+            if result.len() > 1 {
+                result.push_str(", ");
+            }
+            result.push_str(&format!("{vector:?}"));
+        });
+        result.push('}');
+        result
+    }
+
+    /// Logs backend specific statistics at `info` level, such as the number of nodes. Does nothing by default.
+    fn log_statistics(&self) {}
+
+    /// Computes `map(i)` for every `i` in `0..count` and combines the results with `reduce`, in parallel if the
+    /// backend can. `count` must not be zero. The default is sequential.
+    fn parallel_map_reduce<T: Send>(
+        &self,
+        count: usize,
+        map: &(dyn Fn(usize) -> Result<T, MercError> + Sync),
+        reduce: &(dyn Fn(T, T) -> Result<T, MercError> + Sync),
+    ) -> Result<T, MercError> {
+        assert!(count > 0, "the range must not be empty");
+        let mut result = map(0)?;
+        for i in 1..count {
+            result = reduce(result, map(i)?)?;
+        }
+        Ok(result)
+    }
+
+    /// Whether [`LddBackend::saturate`] is available.
+    fn supports_saturation(&self) -> bool {
+        false
+    }
+
+    /// Saturation (van Dijk, Meijer, van de Pol, *Multi-core on-the-fly saturation*, TACAS 2019): returns the
+    /// smallest superset of `set` that is closed under every event, computed bottom-up.
+    ///
+    /// Before an event fires on a node at its top position, `relation(event, node)` is asked for the
+    /// relation to fire, which lets the caller learn the transitions of that node on the fly. It can be
+    /// called from any worker of the backend, also concurrently, and an error stops saturation. Results
+    /// are memoized, so a relation that grows during a call can leave sub-results that miss its new
+    /// transitions: a caller that learned something calls `saturate` again until the result no longer
+    /// changes and nothing was learned.
+    ///
+    /// `progress` is called with the (growing) set of states at position 0, which is a subset of the result.
+    ///
+    /// Not every backend has it, see [`LddBackend::supports_saturation`]; the default returns an error.
+    fn saturate(
+        &self,
+        _set: &Self::Ldd,
+        _events: &[SaturationEvent<Self::Ldd>],
+        _relation: &RelationCallback<'_, Self::Ldd>,
+        _progress: Option<&ProgressCallback<'_, Self::Ldd>>,
+    ) -> Result<Self::Ldd, MercError> {
+        Err("this LDD backend does not implement saturation".into())
     }
 
     /// Collects the vectors of `set`, see [`LddBackend::for_each_vector`].

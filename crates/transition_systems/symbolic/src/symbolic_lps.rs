@@ -8,6 +8,8 @@ use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::Value;
 
 use crate::DependencyGraph;
+use crate::LddBackend;
+use crate::LddOf;
 use crate::Relation;
 
 /// A generic trait for symbolic LDD-based state-space exploration.
@@ -18,16 +20,19 @@ use crate::Relation;
 /// learned relations itself and returns them in [`crate::ReachabilityResult::groups`], so the
 /// relations of the LTS are never changed by exploring it.
 pub trait SymbolicLPS {
+    /// The LDD implementation that the sets and relations of this LTS live in.
+    type Backend: LddBackend;
+
     /// The transition group type backing this LTS.
-    type Group: TransitionGroup;
+    type Group: TransitionGroup<Self::Backend>;
 
     /// The learner returned by [`Self::group_learner`]; [`NoLearner`] when the relations are fixed.
-    type Learner<'a>: GroupLearner + Sync
+    type Learner<'a>: GroupLearner<Self::Backend> + Sync
     where
         Self: 'a;
 
     /// Returns the LDD representing the initial state(s).
-    fn initial_state(&self) -> &LDDFunction;
+    fn initial_state(&self) -> &LddOf<Self::Backend>;
 
     /// Returns the transition groups.
     fn transition_groups(&self) -> &[Self::Group];
@@ -38,7 +43,7 @@ pub trait SymbolicLPS {
     /// Called once per exploration run; the learner keeps its per-run state (such as an enumeration
     /// context per worker) for that run. It can be used from every worker of `storage`, also
     /// concurrently and from inside an operation such as saturation.
-    fn group_learner<'a>(&'a self, storage: &'a LDDManagerRef) -> Option<Self::Learner<'a>>;
+    fn group_learner<'a>(&'a self, storage: &'a Self::Backend) -> Option<Self::Learner<'a>>;
 
     /// Computes the dependency graph from the read/write indices of each transition group.
     fn dependency_graph(&self) -> DependencyGraph {
@@ -59,30 +64,30 @@ pub trait SymbolicLPS {
 
 /// Learns the transitions of the transition groups of a [`SymbolicLPS`] for projected states, see
 /// [`SymbolicLPS::group_learner`].
-pub trait GroupLearner {
+pub trait GroupLearner<B: LddBackend = LDDManagerRef> {
     /// Returns the transitions of group `group` from the projected states `projected`, which are
     /// short vectors over the read indices of the group, in the layout of its relation.
     ///
     /// Can be called from inside saturation, on any worker of the manager's pool.
-    fn learn(&self, group: usize, projected: &LDDFunction) -> Result<LDDFunction, MercError>;
+    fn learn(&self, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError>;
 }
 
 /// The [`SymbolicLPS::Learner`] of an LTS whose relations are fixed; it has no values, so
 /// [`SymbolicLPS::group_learner`] can only return `None`.
 pub enum NoLearner {}
 
-impl GroupLearner for NoLearner {
-    fn learn(&self, _group: usize, _projected: &LDDFunction) -> Result<LDDFunction, MercError> {
+impl<B: LddBackend> GroupLearner<B> for NoLearner {
+    fn learn(&self, _group: usize, _projected: &B::Ldd) -> Result<B::Ldd, MercError> {
         match *self {}
     }
 }
 
 /// A single LDD-based transition group for a set of summands (short vector encoding).
-pub trait TransitionGroup: fmt::Debug {
+pub trait TransitionGroup<B: LddBackend = LDDManagerRef>: fmt::Debug {
     /// Returns the transition relation T' -> U' for this summand group, as known before
     /// exploration: the complete relation for a group with a fixed relation, and the empty set for
     /// a group that is learned with a [`GroupLearner`].
-    fn relation(&self) -> &LDDFunction;
+    fn relation(&self) -> &B::Ldd;
 
     /// Returns the read indices for this summand group.
     fn read_indices(&self) -> &[u32];
@@ -94,7 +99,7 @@ pub trait TransitionGroup: fmt::Debug {
     fn action_label_index(&self) -> Option<usize>;
 
     /// Returns the meta LDD required to perform the relational product.
-    fn meta(&self) -> &LDDFunction;
+    fn meta(&self) -> &B::Ldd;
 }
 
 /// A short vector transition relation for a group of summands.
