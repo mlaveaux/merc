@@ -1,3 +1,4 @@
+mod backend;
 mod convert_ldd;
 mod cube_iter_ldd;
 mod display;
@@ -8,6 +9,7 @@ mod ldd_util;
 mod symbolic_explore;
 mod symbolic_lts;
 
+pub use backend::*;
 pub use convert_ldd::*;
 pub use cube_iter_ldd::*;
 pub use display::*;

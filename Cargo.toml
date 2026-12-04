@@ -18,6 +18,7 @@ members = [
     "crates/core/number",
     "crates/core/sharedmutex",
     "crates/core/sharedmutex/benchmarks",
+    "crates/core/sylvan",
     "crates/core/tools",
     "crates/core/unsafety",
     "crates/core/unsafety/benchmarks",
@@ -91,6 +92,8 @@ itertools = "0.15"
 log = { version = "0.4", features = ["kv"] }
 num = "0.4"
 oxidd = { version = "0.13", features = ["multi-threading"] }
+# Bindings to the Sylvan decision diagram library, used by the optional `sylvan` backend.
+sylvan-sys = { git = "https://github.com/mlaveaux/sylvan-sys", rev = "5f78a3f28a7b4158386530ce6e3e881acd1102fb" }
 oxidd-dump = "0.8"
 oxidd-core = "0.13"
 oxidd-reorder = "0.8"
@@ -159,6 +162,7 @@ merc_collections = { version = "3.0", path = "crates/core/collections" }
 merc_io = { version = "3.0", path = "crates/core/io" }
 merc_number = { version = "3.0", path = "crates/core/number" }
 merc_sharedmutex = { version = "3.0", path = "crates/core/sharedmutex" }
+merc_sylvan = { version = "3.0", path = "crates/core/sylvan" }
 merc_tools = { version = "2.0", path = "crates/core/tools" }
 merc_unsafety = { version = "3.0", path = "crates/core/unsafety" }
 merc_utilities = { version = "3.0", path = "crates/core/utilities" }

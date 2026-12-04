@@ -14,6 +14,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+# Adds the Sylvan implementation of the LddBackend trait.
+sylvan = ["dep:merc_sylvan"]
 # Derive additional traits for clap, such as the shared CLI argument structs.
 clap = ["dep:clap"]
 # Enables keeping track of various performance metrics.
@@ -27,6 +29,7 @@ merc_explore.workspace = true
 merc_io.workspace = true
 merc_lts.workspace = true
 merc_number.workspace = true
+merc_sylvan = { workspace = true, optional = true }
 merc_utilities.workspace = true
 
 clap = { workspace = true, optional = true }
