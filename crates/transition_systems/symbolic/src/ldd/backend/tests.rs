@@ -13,6 +13,7 @@ use crate::ExplorationStrategy;
 use crate::LDD_CACHE_CAPACITY;
 use crate::LDD_NODE_CAPACITY;
 use crate::LddBackend;
+use crate::LddOps;
 use crate::NoLearner;
 use crate::OxiddBackend;
 use crate::ReachabilityOptions;
@@ -53,7 +54,7 @@ fn random_model(rng: &mut StdRng, length: usize) -> Model {
         .collect()
 }
 
-fn build<B: LddBackend>(backend: &B, model: &Model) -> B::Ldd {
+fn build<B: LddOps + ?Sized>(backend: &B, model: &Model) -> B::Ldd {
     let mut set = backend.empty_set();
     for vector in model {
         set = backend.union(&set, &backend.singleton(vector).unwrap()).unwrap();
@@ -61,7 +62,7 @@ fn build<B: LddBackend>(backend: &B, model: &Model) -> B::Ldd {
     set
 }
 
-fn read<B: LddBackend>(backend: &B, set: &B::Ldd) -> Model {
+fn read<B: LddOps + ?Sized>(backend: &B, set: &B::Ldd) -> Model {
     backend.vectors(set).into_iter().collect()
 }
 
@@ -112,7 +113,7 @@ fn relation_length(read: &[usize], write: &[usize]) -> usize {
         .sum()
 }
 
-fn check_set_operations<B: LddBackend>(backend: &B, rng: &mut StdRng) {
+fn check_set_operations<B: LddOps + ?Sized>(backend: &B, rng: &mut StdRng) {
     let a_model = random_model(rng, LENGTH);
     let b_model = random_model(rng, LENGTH);
     let a = build(backend, &a_model);
@@ -141,7 +142,7 @@ fn check_set_operations<B: LddBackend>(backend: &B, rng: &mut StdRng) {
     assert_eq!(read(backend, &backend.project(&a, &meta).unwrap()), projected);
 }
 
-fn check_relations<B: LddBackend>(backend: &B, rng: &mut StdRng) {
+fn check_relations<B: LddOps + ?Sized>(backend: &B, rng: &mut StdRng) {
     let read_positions = random_positions(rng);
     let write_positions = random_positions(rng);
     let length = relation_length(&read_positions, &write_positions);
@@ -213,6 +214,17 @@ fn check_reachability<B: LddBackend>(backend: &B, rng: &mut StdRng) {
     assert_eq!(iterations, expected_iterations);
 }
 
+/// The operations inside [`LddBackend::with_ops`], which acquire the manager only once, must agree with the model.
+fn check_with_ops<B: LddBackend>(backend: &B, iterations: usize) {
+    backend.reserve_levels(2 * LENGTH);
+    backend.with_ops(|ops| {
+        random_test(iterations, |rng| {
+            check_set_operations(ops, rng);
+            check_relations(ops, rng);
+        })
+    });
+}
+
 fn check_all<B: LddBackend>(backend: &B, iterations: usize) {
     random_test(iterations, |rng| {
         check_set_operations(backend, rng);
@@ -258,6 +270,21 @@ fn check_example<B: LddBackend>(backend: &B) {
 #[test]
 fn test_oxidd_backend_example() {
     check_example(&oxidd_backend());
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_oxidd_ops_context() {
+    check_with_ops(&oxidd_backend(), 100);
+}
+
+/// The levels must be reserved before the manager is acquired for the operations.
+#[test]
+fn test_oxidd_ops_context_needs_reserved_levels() {
+    let backend = oxidd_backend();
+    assert!(backend.with_ops(|ops| ops.singleton(&[1, 2])).is_err());
+    backend.reserve_levels(2);
+    assert!(backend.with_ops(|ops| ops.singleton(&[1, 2])).is_ok());
 }
 
 #[test]
@@ -438,4 +465,74 @@ fn test_saturation_is_unsupported_on_sylvan() {
         ..Default::default()
     };
     assert!(reachability_with_options(&backend, &lps, &options, &Timing::new()).is_err());
+}
+
+/// Compares the cost of taking the manager lock for every operation with taking it once; run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_manager_lock() {
+    use oxidd::Function;
+    use oxidd::ManagerRef;
+    use oxidd::ldd::LDDFunction;
+
+    let manager = oxidd_backend();
+    let n = 200_000u32;
+    manager.with_manager_exclusive(|m| oxidd::Manager::add_vars(m, 3));
+
+    for threads in [1usize, 8] {
+        let per_op = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let backend = &manager;
+                scope.spawn(move || {
+                    let mut set = backend.empty_set();
+                    for i in 0..n {
+                        let single = backend.singleton(&[t as u32, i % 13, i % 1000]).unwrap();
+                        set = backend.union(&set, &single).unwrap();
+                    }
+                    set
+                });
+            }
+        });
+        let per_op = per_op.elapsed();
+
+        let once = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let manager = &manager;
+                scope.spawn(move || {
+                    manager.with_manager_shared(|m| {
+                        let mut set = LDDFunction::empty_set(m);
+                        for i in 0..n {
+                            let single = LDDFunction::singleton(m, &[t as u32, i % 13, i % 1000]).unwrap();
+                            set = LDDFunction::union_edge(m, 0, set.as_edge(m), single.as_edge(m)).unwrap();
+                        }
+                    })
+                });
+            }
+        });
+        let once = once.elapsed();
+
+        let ops_context = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let backend = &manager;
+                scope.spawn(move || {
+                    backend.with_ops(|ops| {
+                        let mut set = ops.empty_set();
+                        for i in 0..n {
+                            let single = ops.singleton(&[t as u32, i % 13, i % 1000]).unwrap();
+                            set = ops.union(&set, &single).unwrap();
+                        }
+                    })
+                });
+            }
+        });
+        println!(
+            "{threads} thread(s), {} ops each: lock per operation {per_op:?}, with_ops {:?}, hand written edge calls {once:?}",
+            2 * n,
+            ops_context.elapsed()
+        );
+    }
 }

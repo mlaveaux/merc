@@ -9,6 +9,7 @@ use merc_utilities::Timing;
 
 use crate::LddBackend;
 use crate::LddOf;
+use crate::LddOps;
 use crate::SymbolicLPS;
 
 mod learned;
@@ -175,15 +176,15 @@ pub fn reachability_with_callback<L: SymbolicLPS, F: FnMut(usize, &LddOf<L::Back
 /// Removes from `deadlocks` every state that has a transition into `todo1` with `relation`, i.e.
 /// every state that is not actually a deadlock with respect to that group. Uses the relational
 /// predecessor (the inverse of the relational product) restricted to the current deadlock candidates.
-pub(crate) fn remove_states_with_successor<B: LddBackend>(
-    backend: &B,
-    todo1: &B::Ldd,
-    relation: &B::Ldd,
-    meta: &B::Ldd,
-    deadlocks: &B::Ldd,
-) -> Result<B::Ldd, MercError> {
-    let with_successor = backend.relational_predecessors(todo1, relation, meta, deadlocks)?;
-    backend.difference(deadlocks, &with_successor)
+pub(crate) fn remove_states_with_successor<O: LddOps + ?Sized>(
+    ops: &O,
+    todo1: &O::Ldd,
+    relation: &O::Ldd,
+    meta: &O::Ldd,
+    deadlocks: &O::Ldd,
+) -> Result<O::Ldd, MercError> {
+    let with_successor = ops.relational_predecessors(todo1, relation, meta, deadlocks)?;
+    ops.difference(deadlocks, &with_successor)
 }
 
 #[cfg(test)]

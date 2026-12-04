@@ -13,6 +13,7 @@ use merc_utilities::Timing;
 use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOf;
+use crate::LddOps;
 use crate::SaturationEvent;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
@@ -106,16 +107,17 @@ where
 
             loop {
                 // Such a group projects every state onto the empty vector, so with the cached domain it
-                // learns at most once.
-                let mut grew = false;
-                for &group in &without_event {
-                    grew |= relations.learn(group, &states)?;
-                }
-
+                // learns at most once. The manager is acquired once for the whole pass.
                 pass += 1;
-                let (next, grew_saturating) =
-                    saturation_pass(storage, relations, &events, &event_groups, &states, &root)?;
-                let grew = grew || grew_saturating;
+                let (next, grew) = storage.with_ops(|ops| -> Result<_, MercError> {
+                    let mut grew = false;
+                    for &group in &without_event {
+                        grew |= relations.learn(ops, group, &states)?;
+                    }
+                    let (next, grew_saturating) =
+                        saturation_pass(ops, relations, &events, &event_groups, &states, &root)?;
+                    Ok((next, grew || grew_saturating))
+                })?;
 
                 let changed = next != states;
                 states = next;
@@ -148,17 +150,19 @@ where
                 // The last pass learned at every group's top position for all reachable states, so the
                 // relations are complete for them.
                 info!("checking for deadlocks");
-                let mut candidates = states.clone();
-                for group in 0..lts.transition_groups().len() {
-                    candidates = remove_states_with_successor(
-                        storage,
-                        &states,
-                        &relations.relation(group),
-                        relations.meta(group),
-                        &candidates,
-                    )?;
-                }
-                Some(candidates)
+                Some(storage.with_ops(|ops| -> Result<_, MercError> {
+                    let mut candidates = states.clone();
+                    for group in 0..lts.transition_groups().len() {
+                        candidates = remove_states_with_successor(
+                            ops,
+                            &states,
+                            &relations.relation(group),
+                            relations.meta(group),
+                            &candidates,
+                        )?;
+                    }
+                    Ok(candidates)
+                })?)
             };
 
             Ok(Explored {
@@ -176,7 +180,7 @@ where
 
 /// Saturates `states` once, learning on the fly. Returns the result and whether a relation grew.
 fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
-    storage: &B,
+    ops: &dyn LddOps<Ldd = B::Ldd>,
     relations: &LearnedRelations<'_, B, T>,
     events: &[SaturationEvent<B::Ldd>],
     event_groups: &[EventGroup<B>],
@@ -185,13 +189,13 @@ fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
 ) -> Result<(B::Ldd, bool), MercError> {
     // Saturation asks for the relations from every worker of the backend.
     let on_the_fly = OnTheFly {
-        storage,
+        ops,
         relations,
         events: event_groups,
         grew: AtomicBool::new(false),
     };
     // A node at the first level is a set of reachable states, and the reported ones only grow.
-    let result = storage.saturate(
+    let result = ops.saturate(
         states,
         events,
         &|event, set| on_the_fly.relation_for(event, set),
@@ -262,7 +266,7 @@ fn descend<B: LddBackend>(storage: &B, ldd: &B::Ldd, levels: usize) -> B::Ldd {
 /// relations of their groups for the nodes the events are about to fire on, see
 /// [`Self::relation_for`]. It is `Sync` when the group learner is.
 struct OnTheFly<'r, 'a, B: LddBackend, T> {
-    storage: &'r B,
+    ops: &'r dyn LddOps<Ldd = B::Ldd>,
     relations: &'r LearnedRelations<'a, B, T>,
     events: &'r [EventGroup<B>],
 
@@ -287,10 +291,10 @@ impl<B: LddBackend, T: GroupLearner<B>> OnTheFly<'_, '_, B, T> {
     /// event's top position. Returns whether the relation grew.
     fn try_learn(&self, state: &EventGroup<B>, set: &B::Ldd) -> Result<bool, MercError> {
         let projected = match &state.projection_at_top {
-            Some(projection) => self.storage.project(set, projection)?,
-            None if self.storage.is_empty(set) => return Ok(false),
-            None => self.storage.empty_vector(),
+            Some(projection) => self.ops.project(set, projection)?,
+            None if self.ops.is_empty(set) => return Ok(false),
+            None => self.ops.empty_vector(),
         };
-        self.relations.learn_projected(state.group, &projected)
+        self.relations.learn_projected(self.ops, state.group, &projected)
     }
 }

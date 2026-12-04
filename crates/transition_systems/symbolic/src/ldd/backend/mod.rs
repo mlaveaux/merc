@@ -9,8 +9,17 @@
 //! - [`SylvanBackend`], with the `sylvan` feature, which uses the multi-core library Sylvan.
 //!
 //! An LDD set is a set of vectors of equal length, whose positions hold [`Value`]s. A relation
-//! over such vectors is also an LDD, and its [meta](LddBackend::relation_meta) describes which
+//! over such vectors is also an LDD, and its [meta](LddOps::relation_meta) describes which
 //! positions of the state vector it reads and writes, as in LTSmin and `lpsreach`.
+//!
+//! # Locking
+//!
+//! OxiDD operations take the lock of the manager, which is expensive when done for every operation,
+//! and Sylvan operations from outside its worker threads are task submissions behind a lock. So the
+//! operations are in [`LddOps`], which [`LddBackend`] implements for single calls, and algorithms that
+//! apply many operations run inside [`LddBackend::with_ops`] on the `&dyn LddOps` they are given.
+//! For OxiDD that is one acquisition of the manager and the `_edge` operations, for Sylvan one
+//! entry into Lace. The levels of the vectors must then exist already, see [`LddBackend::reserve_levels`].
 //!
 //! # Design notes
 //!
@@ -47,14 +56,14 @@ pub use reachability::backend_reachability;
 pub use sylvan_backend::SylvanBackend;
 
 /// The type of the LDDs of the backend `B`.
-pub type LddOf<B> = <B as LddBackend>::Ldd;
+pub type LddOf<B> = <B as LddOps>::Ldd;
 
 /// The value stored at a single position of an LDD vector.
 pub type Value = u32;
 
-/// The result of [`LddBackend::relation_meta`].
+/// The result of [`LddOps::relation_meta`].
 pub struct BackendRelationMeta<L> {
-    /// The meta LDD to pass to [`LddBackend::relational_successors`] and [`LddBackend::relational_predecessors`].
+    /// The meta LDD to pass to [`LddOps::relational_successors`] and [`LddOps::relational_predecessors`].
     pub meta: L,
 
     /// For every read parameter, in increasing order, its position in a vector of the relation.
@@ -64,17 +73,17 @@ pub struct BackendRelationMeta<L> {
     pub write_positions: Vec<usize>,
 }
 
-/// Provides the relation of a saturation event for a node, see [`LddBackend::saturate`].
+/// Provides the relation of a saturation event for a node, see [`LddOps::saturate`].
 pub type RelationCallback<'a, L> = dyn Fn(usize, &L) -> Result<L, MercError> + Sync + 'a;
 
-/// Reports the states that saturation found so far, see [`LddBackend::saturate`].
+/// Reports the states that saturation found so far, see [`LddOps::saturate`].
 pub type ProgressCallback<'a, L> = dyn Fn(&L) + Sync + 'a;
 
 /// A saturation event: a group of transitions that saturation fires on nodes at its `top` position.
 ///
-/// See [`LddBackend::saturate`].
+/// See [`LddOps::saturate`].
 pub struct SaturationEvent<L> {
-    /// The relation meta of the group, see [`LddBackend::relation_meta`], from position 0.
+    /// The relation meta of the group, see [`LddOps::relation_meta`], from position 0.
     pub meta: L,
 
     /// The first position that the group reads or writes. The relation is fired on nodes at this position.
@@ -82,12 +91,12 @@ pub struct SaturationEvent<L> {
 }
 
 /// The operations on LDDs that the symbolic algorithms use, see the [module documentation](self).
-pub trait LddBackend: Clone + Send + Sync {
+///
+/// Implemented by the backend itself, where every operation acquires what it needs, and by the context
+/// that [`LddBackend::with_ops`] provides, where that was done once.
+pub trait LddOps: Sync {
     /// A set of vectors, or a meta description. Cloning is cheap and equal sets are equal values.
     type Ldd: Clone + Eq + Hash + Send + Sync;
-
-    /// Remembers the counts of nodes between calls of [`LddBackend::len_cached`].
-    type LenCache: Default + Send;
 
     /// The empty set `∅`.
     fn empty_set(&self) -> Self::Ldd;
@@ -96,6 +105,8 @@ pub trait LddBackend: Clone + Send + Sync {
     fn empty_vector(&self) -> Self::Ldd;
 
     /// Returns the set `{ vector }`.
+    ///
+    /// Fails in a [`LddBackend::with_ops`] context if the levels of the vector were not reserved.
     fn singleton(&self, vector: &[Value]) -> Result<Self::Ldd, MercError>;
 
     /// Returns `a ∪ b`.
@@ -107,7 +118,7 @@ pub trait LddBackend: Clone + Send + Sync {
     /// Returns `a ∖ b`.
     fn difference(&self, a: &Self::Ldd, b: &Self::Ldd) -> Result<Self::Ldd, MercError>;
 
-    /// Returns the meta LDD that [`LddBackend::project`] uses to keep exactly the positions `keep`.
+    /// Returns the meta LDD that [`LddOps::project`] uses to keep exactly the positions `keep`.
     fn projection_meta(&self, keep: &[usize]) -> Result<Self::Ldd, MercError>;
 
     /// Projects the vectors of `set` onto the positions encoded in `meta`.
@@ -127,7 +138,7 @@ pub trait LddBackend: Clone + Send + Sync {
         meta: &Self::Ldd,
     ) -> Result<Self::Ldd, MercError>;
 
-    /// The inverse of [`LddBackend::relational_successors`]: the vectors of `universe` from which a vector of `set`
+    /// The inverse of [`LddOps::relational_successors`]: the vectors of `universe` from which a vector of `set`
     /// is reachable in one step.
     fn relational_predecessors(
         &self,
@@ -143,45 +154,48 @@ pub trait LddBackend: Clone + Send + Sync {
     /// Returns the number of vectors in `set`, as an approximation for large sets.
     fn len(&self, set: &Self::Ldd) -> f64;
 
-    /// Returns the number of vectors in `set`, exact as long as it comfortably fits in 128 bits. The cache can be
-    /// reused for other sets, and makes counting a slightly changed set incremental.
-    fn len_cached(&self, set: &Self::Ldd, cache: &mut Self::LenCache) -> SatCount;
-
     /// Returns `(value, down, right)` of the root node of `set`, or `None` for the empty set and the empty
     /// vector.
     ///
     /// The `down` set holds the suffixes of vectors that start with `value`, and `right` the vectors that start
-    /// with a larger value. Together this is enough to traverse a set, see [`LddBackend::for_each_vector`].
+    /// with a larger value. Together this is enough to traverse a set, see [`LddOps::for_each_vector`].
     fn node(&self, set: &Self::Ldd) -> Option<(Value, Self::Ldd, Self::Ldd)>;
 
     /// Calls `callback` for every vector in `set`, in lexicographic order.
-    fn for_each_vector(&self, set: &Self::Ldd, mut callback: impl FnMut(&[Value])) {
-        fn visit<B: LddBackend>(
-            backend: &B,
-            set: &B::Ldd,
+    fn for_each_vector(&self, set: &Self::Ldd, callback: &mut dyn FnMut(&[Value])) {
+        fn visit<O: LddOps + ?Sized>(
+            ops: &O,
+            set: &O::Ldd,
             prefix: &mut Vec<Value>,
-            callback: &mut impl FnMut(&[Value]),
+            callback: &mut dyn FnMut(&[Value]),
         ) {
             let mut current = set.clone();
-            while let Some((value, down, right)) = backend.node(&current) {
+            while let Some((value, down, right)) = ops.node(&current) {
                 prefix.push(value);
-                visit(backend, &down, prefix, callback);
+                visit(ops, &down, prefix, callback);
                 prefix.pop();
                 current = right;
             }
 
-            if !backend.is_empty(&current) {
+            if !ops.is_empty(&current) {
                 callback(prefix);
             }
         }
 
-        visit(self, set, &mut Vec::new(), &mut callback);
+        visit(self, set, &mut Vec::new(), callback);
+    }
+
+    /// Collects the vectors of `set`, see [`LddOps::for_each_vector`].
+    fn vectors(&self, set: &Self::Ldd) -> Vec<Vec<Value>> {
+        let mut result = Vec::new();
+        self.for_each_vector(set, &mut |vector| result.push(vector.to_vec()));
+        result
     }
 
     /// Formats `set` for trace messages, which can be large: only called when the message is enabled.
     fn describe(&self, set: &Self::Ldd) -> String {
         let mut result = String::from("{");
-        self.for_each_vector(set, |vector| {
+        self.for_each_vector(set, &mut |vector| {
             if result.len() > 1 {
                 result.push_str(", ");
             }
@@ -191,35 +205,37 @@ pub trait LddBackend: Clone + Send + Sync {
         result
     }
 
-    /// Runs `f`, in a context in which the operations of this backend are cheapest.
-    ///
-    /// Sylvan only runs operations on its worker threads: from any other thread, every operation is
-    /// submitted as a task of its own behind a lock, which costs about 50 µs, so algorithms that apply
-    /// many operations should run inside one `scope`. The default just calls `f`.
-    fn scope<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
-        f()
-    }
-
-    /// Logs backend specific statistics at `info` level, such as the number of nodes. Does nothing by default.
-    fn log_statistics(&self) {}
-
-    /// Computes `map(i)` for every `i` in `0..count` and combines the results with `reduce`, in parallel if the
-    /// backend can. `count` must not be zero. The default is sequential.
-    fn parallel_map_reduce<T: Send>(
+    /// Computes `map(i)` for every `i` in `0..count`, in parallel if the backend can, and returns whether
+    /// any was true. `count` must not be zero. The default is sequential.
+    fn parallel_any(
         &self,
         count: usize,
-        map: &(dyn Fn(usize) -> Result<T, MercError> + Sync),
-        reduce: &(dyn Fn(T, T) -> Result<T, MercError> + Sync),
-    ) -> Result<T, MercError> {
+        map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
+    ) -> Result<bool, MercError> {
+        assert!(count > 0, "the range must not be empty");
+        let mut any = false;
+        for i in 0..count {
+            any |= map(i)?;
+        }
+        Ok(any)
+    }
+
+    /// Computes `map(i)` for every `i` in `0..count`, in parallel if the backend can, and returns the union of
+    /// the results. `count` must not be zero. The default is sequential.
+    fn parallel_union(
+        &self,
+        count: usize,
+        map: &(dyn Fn(usize) -> Result<Self::Ldd, MercError> + Sync),
+    ) -> Result<Self::Ldd, MercError> {
         assert!(count > 0, "the range must not be empty");
         let mut result = map(0)?;
         for i in 1..count {
-            result = reduce(result, map(i)?)?;
+            result = self.union(&result, &map(i)?)?;
         }
         Ok(result)
     }
 
-    /// Whether [`LddBackend::saturate`] is available.
+    /// Whether [`LddOps::saturate`] is available.
     fn supports_saturation(&self) -> bool {
         false
     }
@@ -236,7 +252,7 @@ pub trait LddBackend: Clone + Send + Sync {
     ///
     /// `progress` is called with the (growing) set of states at position 0, which is a subset of the result.
     ///
-    /// Not every backend has it, see [`LddBackend::supports_saturation`]; the default returns an error.
+    /// Not every backend has it, see [`LddOps::supports_saturation`]; the default returns an error.
     fn saturate(
         &self,
         _set: &Self::Ldd,
@@ -246,11 +262,38 @@ pub trait LddBackend: Clone + Send + Sync {
     ) -> Result<Self::Ldd, MercError> {
         Err("this LDD backend does not implement saturation".into())
     }
+}
 
-    /// Collects the vectors of `set`, see [`LddBackend::for_each_vector`].
-    fn vectors(&self, set: &Self::Ldd) -> Vec<Vec<Value>> {
-        let mut result = Vec::new();
-        self.for_each_vector(set, |vector| result.push(vector.to_vec()));
-        result
+/// An LDD implementation, see the [module documentation](self).
+pub trait LddBackend: LddOps + Clone + Send {
+    /// Remembers the counts of nodes between calls of [`LddBackend::len_cached`].
+    type LenCache: Default + Send;
+
+    /// Returns the number of vectors in `set`, exact as long as it comfortably fits in 128 bits. The cache can be
+    /// reused for other sets, and makes counting a slightly changed set incremental.
+    fn len_cached(&self, set: &Self::Ldd, cache: &mut Self::LenCache) -> SatCount;
+
+    /// Makes sure that vectors of length `levels` can be created inside [`LddBackend::with_ops`]. OxiDD needs a
+    /// level for every position, Sylvan nothing. Must not be called inside `with_ops`.
+    fn reserve_levels(&self, _levels: usize) {}
+
+    /// Runs `f` with the operations of this backend, acquiring what they need once instead of for every
+    /// operation, see the [module documentation](self#locking). The default passes the backend itself.
+    ///
+    /// Do not take exclusive access to the backend, or call [`LddBackend::reserve_levels`], inside `f`.
+    fn with_ops<R>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R) -> R {
+        f(self)
     }
+
+    /// Runs `f`, in a context in which the operations of this backend are cheapest.
+    ///
+    /// Sylvan only runs operations on its worker threads: from any other thread, every operation is
+    /// submitted as a task of its own behind a lock, which costs about 50 µs, so algorithms that apply
+    /// many operations should run inside one `scope`. The default just calls `f`.
+    fn scope<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        f()
+    }
+
+    /// Logs backend specific statistics at `info` level, such as the number of nodes. Does nothing by default.
+    fn log_statistics(&self) {}
 }

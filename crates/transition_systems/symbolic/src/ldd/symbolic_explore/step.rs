@@ -14,6 +14,7 @@ use merc_utilities::Timing;
 use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOf;
+use crate::LddOps;
 use crate::SatCount;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
@@ -127,6 +128,21 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
     timing: &Timing,
     progress: &TimeProgress<(usize, SatCount)>,
 ) -> Result<(LddOf<L::Backend>, LddOf<L::Backend>), MercError> {
+    // The manager is acquired once for the whole step, see [`LddBackend::with_ops`].
+    storage.with_ops(|ops| step_with_ops(ops, storage, lts, relations, todo, options, timing, progress))
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
+    ops: &dyn LddOps<Ldd = LddOf<L::Backend>>,
+    storage: &L::Backend,
+    lts: &L,
+    relations: &LearnedRelations<'_, L::Backend, T>,
+    todo: &LddOf<L::Backend>,
+    options: &ReachabilityOptions,
+    timing: &Timing,
+    progress: &TimeProgress<(usize, SatCount)>,
+) -> Result<(LddOf<L::Backend>, LddOf<L::Backend>), MercError> {
     // We only print a message when this step takes a significant amount of time.
     progress.reset();
 
@@ -149,7 +165,7 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
     };
 
     if !fixpoint && !chaining && !detect_deadlocks {
-        return step_parallel_groups(storage, groups.len(), relations, todo, timing);
+        return step_parallel_groups(ops, groups.len(), relations, todo, timing);
     }
 
     // Potential deadlocks start as the whole frontier; a state is removed as soon as a group is found
@@ -157,26 +173,26 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
     let mut deadlocks = if detect_deadlocks {
         todo.clone()
     } else {
-        storage.empty_set()
+        ops.empty_set()
     };
 
     if !fixpoint {
         // Regular breadth-first, or chaining where successors found by earlier groups feed later groups.
-        let mut todo1 = if chaining { todo.clone() } else { storage.empty_set() };
+        let mut todo1 = if chaining { todo.clone() } else { ops.empty_set() };
 
         for &i in &order {
             trace!("Learning successors for transition group {}:", i);
             let source = if chaining { todo1.clone() } else { todo.clone() };
-            timing.measure(&format!("learn_successors_{}", i), || relations.learn(i, &source))?;
+            timing.measure(&format!("learn_successors_{}", i), || relations.learn(ops, i, &source))?;
 
             let relation = relations.relation(i);
             let result = timing.measure("bf_relprod", || {
-                storage.relational_successors(&source, &relation, relations.meta(i))
+                ops.relational_successors(&source, &relation, relations.meta(i))
             })?;
-            todo1 = timing.measure("bf_union_todo", || storage.union(&todo1, &result))?;
+            todo1 = timing.measure("bf_union_todo", || ops.union(&todo1, &result))?;
 
             if detect_deadlocks {
-                deadlocks = remove_states_with_successor(storage, &todo1, &relation, relations.meta(i), &deadlocks)?;
+                deadlocks = remove_states_with_successor(ops, &todo1, &relation, relations.meta(i), &deadlocks)?;
             }
 
             // Only chaining accumulates the frontier across groups; for breadth-first every group
@@ -194,14 +210,14 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
 
         for (applied, &i) in order.iter().enumerate() {
             trace!("Learning successors for transition group {}:", i);
-            timing.measure(&format!("learn_successors_{}", i), || relations.learn(i, &todo1))?;
+            timing.measure(&format!("learn_successors_{}", i), || relations.learn(ops, i, &todo1))?;
 
             // Apply group i repeatedly until it no longer adds new states.
             let relation = relations.relation(i);
             loop {
                 let old = todo1.clone();
-                let result = storage.relational_successors(&todo1, &relation, relations.meta(i))?;
-                todo1 = storage.union(&todo1, &result)?;
+                let result = ops.relational_successors(&todo1, &relation, relations.meta(i))?;
+                todo1 = ops.union(&todo1, &result)?;
                 if todo1 == old {
                     break;
                 }
@@ -212,7 +228,7 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
             }
 
             if detect_deadlocks {
-                deadlocks = remove_states_with_successor(storage, &todo1, &relation, relations.meta(i), &deadlocks)?;
+                deadlocks = remove_states_with_successor(ops, &todo1, &relation, relations.meta(i), &deadlocks)?;
             }
 
             // Apply all previously learned groups repeatedly until a fixpoint.
@@ -225,8 +241,8 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
                 loop {
                     let old = todo1.clone();
                     for (relation, meta) in &applied_relations {
-                        let result = storage.relational_successors(&todo1, relation, meta)?;
-                        todo1 = storage.union(&todo1, &result)?;
+                        let result = ops.relational_successors(&todo1, relation, meta)?;
+                        todo1 = ops.union(&todo1, &result)?;
                     }
                     if todo1 == old {
                         break;
@@ -261,15 +277,15 @@ fn chaining_order<B: LddBackend, G: TransitionGroup<B>>(groups: &[G]) -> Vec<usi
 /// A breadth-first step that applies the groups in parallel. Every group reads the same `todo`, so
 /// all groups learn at the same time, each in parallel itself, and then the relational products of
 /// all groups and their unions run as a balanced tree of `join`s
-/// ([`LddBackend::parallel_map_reduce`]).
+/// ([`LddOps::parallel_union`]).
 fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync>(
-    storage: &B,
+    ops: &dyn LddOps<Ldd = B::Ldd>,
     num_groups: usize,
     relations: &LearnedRelations<'_, B, T>,
     todo: &B::Ldd,
     timing: &Timing,
 ) -> Result<(B::Ldd, B::Ldd), MercError> {
-    let empty = storage.empty_set();
+    let empty = ops.empty_set();
     if num_groups == 0 {
         // Without groups no state has a successor.
         return Ok((empty.clone(), empty));
@@ -277,17 +293,15 @@ fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync>(
 
     if relations.is_learning() {
         timing.measure("pg_learn", || {
-            storage.parallel_map_reduce(num_groups, &|i| relations.learn(i, todo), &|a, b| Ok(a || b))
+            ops.parallel_any(num_groups, &|i| relations.learn(ops, i, todo))
         })?;
     }
 
     // The relational products of all groups and their union, as a balanced tree.
     let todo1 = timing.measure("pg_relprod_union", || {
-        storage.parallel_map_reduce(
-            num_groups,
-            &|i| storage.relational_successors(todo, &relations.relation(i), relations.meta(i)),
-            &|a, b| storage.union(&a, &b),
-        )
+        ops.parallel_union(num_groups, &|i| {
+            ops.relational_successors(todo, &relations.relation(i), relations.meta(i))
+        })
     })?;
 
     Ok((todo1, empty))

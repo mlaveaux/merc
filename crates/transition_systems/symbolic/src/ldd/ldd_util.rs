@@ -153,7 +153,7 @@ pub(crate) type LddManager<'id> = <LDDFunction as Function>::Manager<'id>;
 /// Returns the `(value, down, right)` triple of the root node of `set`, or `None` if `set` is a terminal.
 ///
 /// This is [LDDFunction::node] for an already-borrowed `manager`, which avoids locking the manager again.
-fn node_of(manager: &LddManager<'_>, set: &LDDFunction) -> Option<(Value, LDDFunction, LDDFunction)> {
+pub(crate) fn node_of(manager: &LddManager<'_>, set: &LDDFunction) -> Option<(Value, LDDFunction, LDDFunction)> {
     match manager.get_node(set.as_edge(manager)) {
         Node::Terminal(_) => None,
         Node::Inner(node) => {

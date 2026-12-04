@@ -7,6 +7,7 @@ use crate::SatCount;
 
 use super::BackendRelationMeta;
 use super::LddBackend;
+use super::LddOps;
 use super::Value;
 
 /// The [`LddBackend`] that uses the multi-core library Sylvan, through the safe interface of `merc_sylvan`.
@@ -27,9 +28,8 @@ impl SylvanBackend {
     }
 }
 
-impl LddBackend for SylvanBackend {
+impl LddOps for SylvanBackend {
     type Ldd = Ldd;
-    type LenCache = ();
 
     fn empty_set(&self) -> Ldd {
         self.sylvan.empty_set()
@@ -88,6 +88,19 @@ impl LddBackend for SylvanBackend {
         set.len()
     }
 
+    fn node(&self, set: &Ldd) -> Option<(Value, Ldd, Ldd)> {
+        set.node()
+    }
+
+    fn for_each_vector(&self, set: &Ldd, callback: &mut dyn FnMut(&[Value])) {
+        // Sylvan can enumerate directly, which avoids referencing every node on the way.
+        set.for_each_vector(callback);
+    }
+}
+
+impl LddBackend for SylvanBackend {
+    type LenCache = ();
+
     fn len_cached(&self, set: &Ldd, _cache: &mut ()) -> SatCount {
         // Sylvan counts in a double, which is exact up to 2^53.
         let count = set.len();
@@ -98,16 +111,7 @@ impl LddBackend for SylvanBackend {
         }
     }
 
-    fn node(&self, set: &Ldd) -> Option<(Value, Ldd, Ldd)> {
-        set.node()
-    }
-
     fn scope<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
         self.sylvan.enter(f)
-    }
-
-    fn for_each_vector(&self, set: &Ldd, callback: impl FnMut(&[Value])) {
-        // Sylvan can enumerate directly, which avoids referencing every node on the way.
-        set.for_each_vector(callback);
     }
 }

@@ -9,6 +9,7 @@ use merc_utilities::MercError;
 
 use crate::GroupLearner;
 use crate::LddBackend;
+use crate::LddOps;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 
@@ -18,8 +19,6 @@ use crate::TransitionGroup;
 /// This is the only place where transitions are learned, for every strategy. Every method takes
 /// `&self` and can be called from every worker, also concurrently.
 pub(super) struct LearnedRelations<'a, B: LddBackend, T> {
-    backend: B,
-
     /// The relational product meta of every group.
     metas: Vec<B::Ldd>,
     state: State<'a, B, T>,
@@ -88,11 +87,7 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
             },
         };
 
-        Ok(Self {
-            backend: storage.clone(),
-            metas,
-            state,
-        })
+        Ok(Self { metas, state })
     }
 
     /// Returns whether the relations are learned, i.e. whether there is a learner.
@@ -132,19 +127,24 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
     }
 
     /// Learns the transitions of `group` from the full states `states`, see [`Self::learn_projected`].
-    pub fn learn(&self, group: usize, states: &B::Ldd) -> Result<bool, MercError> {
+    pub fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, states: &B::Ldd) -> Result<bool, MercError> {
         let Some(projection) = self.projection(group) else {
             return Ok(false);
         };
-        let projected = self.backend.project(states, projection)?;
-        self.learn_projected(group, &projected)
+        let projected = ops.project(states, projection)?;
+        self.learn_projected(ops, group, &projected)
     }
 
     /// Learns the transitions of `group` from the projected states `projected` (over the read
     /// indices of the group) and unites them into its relation. With caching, only the projected
     /// states that are not in the domain are learned. Returns whether the relation grew; without a
     /// learner this does nothing and returns `false`.
-    pub fn learn_projected(&self, group: usize, projected: &B::Ldd) -> Result<bool, MercError> {
+    pub fn learn_projected(
+        &self,
+        ops: &dyn LddOps<Ldd = B::Ldd>,
+        group: usize,
+        projected: &B::Ldd,
+    ) -> Result<bool, MercError> {
         let State::Learning {
             learner,
             cached,
@@ -160,12 +160,12 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
         // yet seen values.
         let new = if *cached {
             let domain = state.learned.lock().1.clone();
-            self.backend.difference(projected, &domain)?
+            ops.difference(projected, &domain)?
         } else {
             projected.clone()
         };
 
-        if self.backend.is_empty(&new) {
+        if ops.is_empty(&new) {
             return Ok(false);
         }
 
@@ -176,9 +176,9 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
         // only extended once the learner succeeded, so a failed call hides no states.
         loop {
             let (relation, domain) = state.learned.lock().clone();
-            let grown_relation = self.backend.union(&relation, &transitions)?;
+            let grown_relation = ops.union(&relation, &transitions)?;
             let grown_domain = if *cached {
-                self.backend.union(&domain, &new)?
+                ops.union(&domain, &new)?
             } else {
                 domain.clone()
             };
