@@ -138,6 +138,34 @@ impl Sylvan {
         }
     }
 
+    /// Runs `f` once on every Lace worker, for example to drop values that belong to a worker thread. A panic in
+    /// `f` is propagated after all workers have run it.
+    pub fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
+        struct Context<'a> {
+            f: &'a (dyn Fn() + Sync),
+            panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
+        }
+
+        unsafe extern "C" fn callback(context: *mut c_void) {
+            // SAFETY: `context` points to the `Context` that `on_each_worker` keeps alive.
+            let context = unsafe { &*(context as *const Context) };
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| (context.f)())) {
+                context.panic.lock().unwrap().get_or_insert(payload);
+            }
+        }
+
+        let context = Context {
+            f,
+            panic: Mutex::new(None),
+        };
+        let pointer = &context as *const Context as usize;
+        // SAFETY: TOGETHER returns once every worker has run the callback, so `context` outlives it.
+        run_value(|| unsafe { ffi::sylvan_sys_on_each_worker(Some(callback), pointer as *mut c_void) });
+        if let Some(payload) = context.panic.into_inner().unwrap() {
+            resume_unwind(payload);
+        }
+    }
+
     /// Returns the union of `f(i)` for `i` in `0..count`, computed with a parallel tree of unions
     /// on the Lace workers (empty for `count == 0`). A panic in `f` is propagated.
     pub fn parallel_union(&self, count: usize, f: &(dyn Fn(usize) -> Ldd + Sync)) -> Ldd {
@@ -454,6 +482,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // miri cannot call into Sylvan.
     fn test_parallel_union_and_for() {
         let sylvan = sylvan();
         for count in [0usize, 1, 2, 3, 7, 64] {
@@ -474,6 +503,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // miri cannot call into Sylvan.
+    fn test_on_each_worker_runs_on_every_worker() {
+        let sylvan = sylvan();
+        let threads = Mutex::new(std::collections::HashSet::new());
+        sylvan.on_each_worker(&|| {
+            threads.lock().unwrap().insert(std::thread::current().id());
+        });
+        assert_eq!(threads.into_inner().unwrap().len(), sylvan.workers());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // miri cannot call into Sylvan.
     #[should_panic(expected = "boom")]
     fn test_parallel_union_propagates_panic() {
         let sylvan = sylvan();

@@ -97,6 +97,10 @@ impl LddOps for SylvanBackend {
         self.sylvan.workers().max(1)
     }
 
+    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
+        self.sylvan.on_each_worker(f);
+    }
+
     fn parallel_any(
         &self,
         count: usize,
