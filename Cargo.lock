@@ -1677,7 +1677,6 @@ dependencies = [
  "oxidd-rules-ldd",
  "parking_lot",
  "rand",
- "rayon",
  "rustc-hash 2.1.3",
  "streaming-iterator",
  "which",

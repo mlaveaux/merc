@@ -47,7 +47,6 @@ oxidd-rules-ldd.workspace = true
 oxidd.workspace = true
 rand.workspace = true
 rustc-hash.workspace = true
-rayon.workspace = true
 streaming-iterator.workspace = true
 which.workspace = true
 
