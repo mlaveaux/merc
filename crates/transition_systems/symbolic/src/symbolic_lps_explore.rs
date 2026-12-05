@@ -518,7 +518,12 @@ where
     L::Label: Send,
     B: LddBackend,
 {
-    fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError> {
+    fn learn<O: LddOps<Ldd = B::Ldd> + ?Sized>(
+        &self,
+        ops: &O,
+        group: usize,
+        projected: &B::Ldd,
+    ) -> Result<B::Ldd, MercError> {
         let lps = &self.lps.lps;
         let interning = &self.lps.interning;
         let group = &self.lps.groups[group];
@@ -828,6 +833,35 @@ mod tests {
                     .expect("reachability succeeds");
                 assert_eq!(backend.len(&result.states) as usize, expected, "{strategy:?} on Sylvan");
             }
+        }
+    }
+
+    /// Times the exploration of a large grid, to compare the cost of the plumbing between versions. Run with
+    /// `cargo test --release -p merc_symbolic --lib bench_grid_exploration -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_grid_exploration() {
+        let bounds = [40, 40, 40, 40, 40];
+        for strategy in [
+            ExplorationStrategy::BreadthFirst,
+            ExplorationStrategy::Fixpoint,
+            ExplorationStrategy::Saturation,
+        ] {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                explored_count_with(
+                    &bounds,
+                    &SymbolicLpsOptions::default(),
+                    &ReachabilityOptions {
+                        strategy,
+                        ..ReachabilityOptions::default()
+                    },
+                    1,
+                );
+                best = best.min(start.elapsed().as_secs_f64());
+            }
+            println!("{strategy:?}: best of 5 = {:.1} ms", best * 1e3);
         }
     }
 

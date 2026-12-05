@@ -68,6 +68,7 @@ pub use ldd::LddBackend;
 pub use ldd::LddDisplay;
 pub use ldd::LddDot;
 pub use ldd::LddOps;
+pub use ldd::OpsWork;
 pub use ldd::OxiddBackend;
 pub use ldd::ReachabilityOptions;
 pub use ldd::ReachabilityResult;
