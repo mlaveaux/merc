@@ -30,6 +30,12 @@ impl SylvanBackend {
             sylvan: Sylvan::initialise(config),
         }
     }
+
+    /// Returns the token of the running Sylvan instance, for example to stop it with [`Sylvan::stop`]
+    /// once every set has been dropped.
+    pub fn sylvan(&self) -> Sylvan {
+        self.sylvan
+    }
 }
 
 impl LddOps for SylvanBackend {

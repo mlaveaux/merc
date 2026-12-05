@@ -18,6 +18,8 @@ use std::panic::catch_unwind;
 use std::panic::resume_unwind;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use sylvan_sys as ffi;
 
@@ -57,6 +59,9 @@ impl Default for SylvanConfig {
 
 static INITIALISED: OnceLock<SylvanConfig> = OnceLock::new();
 
+/// Set by [`Sylvan::stop`]; Sylvan cannot be started again after that.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
 /// Lace only supports one external thread that submits work at a time (several crash it), so
 /// threads take turns. The parallelism of an operation is in the workers, not in the callers.
 static SUBMIT: Mutex<()> = Mutex::new(());
@@ -72,7 +77,15 @@ impl Sylvan {
     ///
     /// Sylvan cannot be restarted, so when it is already running `config` is ignored. Use
     /// [`Sylvan::config`] to inspect the configuration that is in effect.
+    ///
+    /// # Panics
+    ///
+    /// Panics when Sylvan has been stopped with [`Sylvan::stop`].
     pub fn initialise(config: &SylvanConfig) -> Sylvan {
+        assert!(
+            !STOPPED.load(Ordering::Acquire),
+            "Sylvan cannot be started again after it has been stopped"
+        );
         INITIALISED.get_or_init(|| {
             // SAFETY: Called once, guarded by the `OnceLock`, and in the order that Sylvan requires.
             unsafe {
@@ -85,6 +98,37 @@ impl Sylvan {
         });
 
         Sylvan { _private: () }
+    }
+
+    /// Stops Sylvan and Lace, and joins the Lace worker threads.
+    ///
+    /// Without this the workers run until the process exits, so their thread-local state is never
+    /// destroyed. Libraries that hand the state of an exiting thread over to the main thread, such as
+    /// the term pool of mCRL2, then never get the chance to.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called on a Lace worker, for example inside [`Sylvan::enter`].
+    ///
+    /// # Safety
+    ///
+    /// No [`Ldd`] may be alive, and no other thread may use Sylvan during or after this call. Later
+    /// calls of [`Sylvan::initialise`] panic, but copies of this token must not be used anymore.
+    pub unsafe fn stop(self) {
+        // SAFETY: Only reads a thread local of Lace.
+        assert!(
+            unsafe { ffi::lace_is_worker() } == 0,
+            "Sylvan cannot be stopped from a Lace worker"
+        );
+        let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !STOPPED.swap(true, Ordering::AcqRel) {
+            // SAFETY: The caller guarantees that nothing uses Sylvan anymore, and Sylvan was started
+            // because this token exists.
+            unsafe {
+                ffi::sylvan_quit();
+                ffi::lace_stop();
+            }
+        }
     }
 
     /// Returns the number of Lace workers that are running.

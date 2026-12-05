@@ -309,7 +309,15 @@ fn explore_sylvan(
     timing: &Timing,
 ) -> Result<bool, MercError> {
     let backend = cli.oxidd.init_sylvan_backend();
-    explore_with_backend(&backend, args, lps, rewriter, encoding, options, timing)
+    let result = explore_with_backend(&backend, args, lps, rewriter, encoding, options, timing);
+
+    // The Lace workers must exit before the process does: the jitty rewriter creates function-local
+    // static terms of mCRL2 on them, which mCRL2 only hands over to the main thread when the worker
+    // thread exits, and their destructors at process exit run on the main thread.
+    //
+    // SAFETY: `explore_with_backend` drops every set before it returns, and nothing uses Sylvan afterwards.
+    unsafe { backend.sylvan().stop() };
+    result
 }
 
 #[cfg(not(feature = "sylvan"))]
