@@ -150,9 +150,10 @@ where
                 // The last pass learned at every group's top position for all reachable states, so the
                 // relations are complete for them.
                 info!("checking for deadlocks");
+                let num_groups = lts.transition_groups().len();
                 Some(storage.with_ops(|ops| -> Result<_, MercError> {
                     let mut candidates = states.clone();
-                    for group in 0..lts.transition_groups().len() {
+                    for group in 0..num_groups {
                         candidates = remove_states_with_successor(
                             ops,
                             &states,

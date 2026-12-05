@@ -1,7 +1,7 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::io::Write;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use log::debug;
@@ -10,8 +10,8 @@ use log::debug;
 /// is useful for debugging and profiling.
 #[derive(Default)]
 pub struct Timing {
-    /// Stores the results of finished timers.
-    results: RefCell<Vec<(String, f32)>>,
+    /// Stores the results of finished timers. Behind a mutex, so that timers can be measured from any thread.
+    results: Mutex<Vec<(String, f32)>>,
 }
 
 /// Aggregated timing summary for a named timer.
@@ -29,7 +29,7 @@ impl Timing {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            results: RefCell::new(Vec::new()),
+            results: Mutex::new(Vec::new()),
         }
     }
 
@@ -45,14 +45,17 @@ impl Timing {
         debug!("Time {}: {:.3}s", name, time);
 
         // Register the result.
-        self.results.borrow_mut().push((name.to_string(), time));
+        self.results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((name.to_string(), time));
         result
     }
 
     /// Aggregate results by name and compute (min, max, avg, count, total) for each.
     fn aggregate_results(&self) -> Vec<Aggregate> {
         let mut map: HashMap<String, Aggregate> = HashMap::new();
-        for (name, time) in self.results.borrow().iter() {
+        for (name, time) in self.results.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             map.entry(name.clone())
                 .and_modify(|ag| {
                     ag.count += 1;

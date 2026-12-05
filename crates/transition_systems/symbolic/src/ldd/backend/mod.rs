@@ -308,7 +308,7 @@ pub trait LddBackend: LddOps + Clone + Send {
     /// operation, see the [module documentation](self#locking). The default passes the backend itself.
     ///
     /// Do not take exclusive access to the backend, or call [`LddBackend::reserve_levels`], inside `f`.
-    fn with_ops<R>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R) -> R {
+    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R + Send) -> R {
         f(self)
     }
 

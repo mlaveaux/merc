@@ -128,21 +128,32 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
     timing: &Timing,
     progress: &TimeProgress<(usize, SatCount)>,
 ) -> Result<(LddOf<L::Backend>, LddOf<L::Backend>), MercError> {
+    // The order in which the groups are applied; it only matters when groups feed each other.
+    let groups = lts.transition_groups();
+    let order = if matches!(
+        options.strategy,
+        ExplorationStrategy::Chaining | ExplorationStrategy::FixpointChaining
+    ) {
+        chaining_order(groups)
+    } else {
+        (0..groups.len()).collect()
+    };
+
     // The manager is acquired once for the whole step, see [`LddBackend::with_ops`].
-    storage.with_ops(|ops| step_with_ops(ops, storage, lts, relations, todo, options, timing, progress))
+    storage.with_ops(|ops| step_with_ops(ops, storage, &order, relations, todo, options, timing, progress))
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
-    ops: &dyn LddOps<Ldd = LddOf<L::Backend>>,
-    storage: &L::Backend,
-    lts: &L,
-    relations: &LearnedRelations<'_, L::Backend, T>,
-    todo: &LddOf<L::Backend>,
+fn step_with_ops<B: LddBackend, T: GroupLearner<B> + Sync>(
+    ops: &dyn LddOps<Ldd = B::Ldd>,
+    storage: &B,
+    order: &[usize],
+    relations: &LearnedRelations<'_, B, T>,
+    todo: &B::Ldd,
     options: &ReachabilityOptions,
     timing: &Timing,
     progress: &TimeProgress<(usize, SatCount)>,
-) -> Result<(LddOf<L::Backend>, LddOf<L::Backend>), MercError> {
+) -> Result<(B::Ldd, B::Ldd), MercError> {
     // We only print a message when this step takes a significant amount of time.
     progress.reset();
 
@@ -156,16 +167,8 @@ fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
     );
     let detect_deadlocks = options.detect_deadlocks;
 
-    // The order in which the groups are applied; it only matters when groups feed each other.
-    let groups = lts.transition_groups();
-    let order = if chaining {
-        chaining_order(groups)
-    } else {
-        (0..groups.len()).collect()
-    };
-
     if !fixpoint && !chaining && !detect_deadlocks {
-        return step_parallel_groups(ops, groups.len(), relations, todo, timing);
+        return step_parallel_groups(ops, order.len(), relations, todo, timing);
     }
 
     // Potential deadlocks start as the whole frontier; a state is removed as soon as a group is found
@@ -180,7 +183,7 @@ fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
         // Regular breadth-first, or chaining where successors found by earlier groups feed later groups.
         let mut todo1 = if chaining { todo.clone() } else { ops.empty_set() };
 
-        for &i in &order {
+        for &i in order {
             trace!("Learning successors for transition group {}:", i);
             let source = if chaining { todo1.clone() } else { todo.clone() };
             timing.measure(&format!("learn_successors_{}", i), || relations.learn(ops, i, &source))?;
@@ -234,7 +237,7 @@ fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
             // Apply all previously learned groups repeatedly until a fixpoint.
             if chaining {
                 #[allow(clippy::type_complexity)]
-                let applied_relations: Vec<(LddOf<L::Backend>, &LddOf<L::Backend>)> = order[..=applied]
+                let applied_relations: Vec<(B::Ldd, &B::Ldd)> = order[..=applied]
                     .iter()
                     .map(|&j| (relations.relation(j), relations.meta(j)))
                     .collect();

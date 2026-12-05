@@ -171,6 +171,11 @@ impl LddOps for SylvanBackend {
 impl LddBackend for SylvanBackend {
     type LenCache = ();
 
+    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Ldd>) -> R + Send) -> R {
+        // One entry into Lace for all the operations of `f`, which are then direct calls on a worker.
+        self.sylvan.enter(|| f(self))
+    }
+
     fn len_cached(&self, set: &Ldd, _cache: &mut ()) -> SatCount {
         // Sylvan counts in a double, which is exact up to 2^53.
         let count = set.len();

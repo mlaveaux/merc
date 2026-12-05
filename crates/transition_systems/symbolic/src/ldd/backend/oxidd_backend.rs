@@ -384,7 +384,7 @@ impl LddBackend for LDDManagerRef {
         reserve_levels(self, levels);
     }
 
-    fn with_ops<R>(&self, f: impl FnOnce(&dyn LddOps<Ldd = LDDFunction>) -> R) -> R {
+    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = LDDFunction>) -> R + Send) -> R {
         self.with_manager_shared(|manager| f(&OxiddOps { manager, backend: self }))
     }
 
