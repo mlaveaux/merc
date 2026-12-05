@@ -20,8 +20,6 @@ pub use cli::*;
 mod cli {
     use std::ops::ControlFlow;
 
-    use oxidd::ldd::LDDFunction;
-
     use merc_utilities::MercError;
 
     use crate::ExplorationStrategy;
@@ -29,6 +27,16 @@ mod cli {
     use crate::Order;
     use crate::VariableOrder;
     use crate::parse_order;
+
+    /// The decision diagram library that explores the state space symbolically.
+    #[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum BackendKind {
+        /// OxiDD, which also has saturation.
+        #[default]
+        Oxidd,
+        /// Sylvan, which needs a build with the `sylvan` feature.
+        Sylvan,
+    }
 
     /// The default memory limit of a decision diagram manager, in gigabytes.
     const DEFAULT_MEMORY_GIB: f64 = 3.0;
@@ -39,6 +47,10 @@ mod cli {
         /// Number of worker threads, for the decision diagram manager and for explicit exploration.
         #[arg(long = "threads", alias = "oxidd-workers", global = true, default_value_t = 1)]
         threads: u32,
+
+        /// The decision diagram library to use for symbolic exploration.
+        #[arg(long = "backend", global = true, value_enum, default_value_t = BackendKind::Oxidd)]
+        backend: BackendKind,
 
         /// Approximate memory limit of the decision diagram manager in gigabytes, split between the
         /// node table and the apply cache. This is only an estimate based on the entry sizes, not a
@@ -59,6 +71,23 @@ mod cli {
         /// The number of worker threads given by `--threads`.
         pub fn threads(&self) -> usize {
             self.threads.max(1) as usize
+        }
+
+        /// The decision diagram library given by `--backend`.
+        pub fn backend(&self) -> BackendKind {
+            self.backend
+        }
+
+        /// Starts Sylvan with the number of workers of `--threads` and the memory limit of `--memory`.
+        ///
+        /// Sylvan starts once per process, so this ignores the arguments when it already runs.
+        #[cfg(feature = "sylvan")]
+        pub fn init_sylvan_backend(&self) -> crate::SylvanBackend {
+            crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+                workers: self.threads.max(1),
+                memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
+                ..Default::default()
+            })
         }
 
         /// Initializes an oxidd BDD manager based on these arguments.
@@ -168,7 +197,7 @@ mod cli {
         /// Returns an `on_iteration` callback for [`crate::reachability_with_callback`] that stops
         /// the exploration once `--max-iterations` iterations have completed. Whether it stopped
         /// before the fixpoint is reported by [`crate::ReachabilityResult::complete`].
-        pub fn on_iteration(&self) -> impl FnMut(usize, &LDDFunction) -> ControlFlow<()> + use<> {
+        pub fn on_iteration<S: ?Sized>(&self) -> impl FnMut(usize, &S) -> ControlFlow<()> + use<S> {
             let max_iterations = self.max_iterations;
             move |iteration, _states| match max_iterations {
                 Some(max) if iteration >= max as usize => ControlFlow::Break(()),

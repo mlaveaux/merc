@@ -130,6 +130,16 @@ pub trait LddOps: Sync {
     /// a position in only one of them a single one.
     fn relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<Self::Ldd>, MercError>;
 
+    /// Like [`LddOps::relation_meta`], for relations whose vectors end with one more value, an action label, that
+    /// is not part of the states. Backends that ignore the levels beyond the meta can use the default.
+    fn labeled_relation_meta(
+        &self,
+        read: &[usize],
+        write: &[usize],
+    ) -> Result<BackendRelationMeta<Self::Ldd>, MercError> {
+        self.relation_meta(read, write)
+    }
+
     /// The relational product: all vectors reachable in one step from `set` through `relation`.
     fn relational_successors(
         &self,
@@ -205,8 +215,25 @@ pub trait LddOps: Sync {
         result
     }
 
+    /// The number of threads that the parallel operations of this backend use, at least one.
+    fn num_workers(&self) -> usize {
+        1
+    }
+
+    /// Returns `set ∪ { cube }`, which is cheaper than building the singleton for backends that can add a vector directly.
+    fn union_cube(&self, set: &Self::Ldd, cube: &[Value]) -> Result<Self::Ldd, MercError> {
+        self.union(set, &self.singleton(cube)?)
+    }
+
+    /// Runs `f` once on every worker thread of the backend, for example to drop thread-affine state. The default
+    /// runs it once on the calling thread, which is right for backends that do not have threads of their own.
+    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
+        f()
+    }
+
     /// Computes `map(i)` for every `i` in `0..count`, in parallel if the backend can, and returns whether
-    /// any was true. `count` must not be zero. The default is sequential.
+    /// any was true. Every `map(i)` is evaluated, since it may have side effects, unless one of them fails. `count` must
+    /// not be zero. The default is sequential.
     fn parallel_any(
         &self,
         count: usize,

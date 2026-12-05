@@ -8,27 +8,27 @@ use merc_explore::PermutedLps;
 use merc_explore::Summand;
 use merc_unsafety::WorkerLocal;
 use merc_utilities::MercError;
-use oxidd::HasWorkers;
-use oxidd::LevelNo;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::WorkerPool;
-use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::RelationMeta;
-use oxidd::ldd::Value;
 use parking_lot::Mutex;
 
+use crate::BackendRelationMeta;
 use crate::GroupLearner;
+use crate::LddBackend;
+use crate::LddOps;
 use crate::ReadWritePattern;
 use crate::SummandGrouping;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::VariableOrder;
-use crate::iter_par;
 use crate::print_read_write_patterns;
 use crate::print_transition_groups;
 use crate::transition_group_pattern;
+
+/// The value of a vector of an LDD.
+type Value = u32;
+
+/// The number of tasks per worker that the projected states are split into when learning, to balance the load.
+const TASKS_PER_WORKER: usize = 4;
 
 /// A symbolic LDD view of any [`merc_explore::LPS`].
 ///
@@ -49,16 +49,16 @@ use crate::transition_group_pattern;
 /// therefore not something this adapter applies: the constructors permute the state vector of the
 /// `LPS` itself (see [`PermutedLps`]) up front, and everything below works in a single position
 /// space.
-pub struct SymbolicLps<L: LPS> {
+pub struct SymbolicLps<L: LPS, B: LddBackend = LDDManagerRef> {
     /// The wrapped `LPS` definition; the single source of summands and the
     /// `prepare`/`enumerate` machinery. Shared immutably with every group.
     lps: L,
 
     /// The symbolic transition groups, as determined by the [`SummandGrouping`].
-    groups: Vec<SymbolicLpsGroup>,
+    groups: Vec<SymbolicLpsGroup<B>>,
 
     /// The encoded initial state, which is LDD value 0 at every position, see [`Interning`].
-    initial_state: LDDFunction,
+    initial_state: B::Ldd,
 
     /// The interning of the values and labels into dense LDD values, grown while learning.
     interning: Interning<L>,
@@ -133,12 +133,12 @@ pub struct SymbolicLpsOptions {
     pub order: VariableOrder,
 }
 
-impl<L: LPS> SymbolicLps<PermutedLps<L>> {
+impl<L: LPS, B: LddBackend> SymbolicLps<PermutedLps<L>, B> {
     /// Wraps `lps` into a symbolic LDD view, encoding its initial state, with one transition group
     /// per summand.
     ///
     /// See [SymbolicLps::with_options] for the levels that `manager` must have reserved.
-    pub fn new(manager: &LDDManagerRef, lps: L) -> Result<Self, MercError> {
+    pub fn new(manager: &B, lps: L) -> Result<Self, MercError> {
         SymbolicLps::with_options(manager, lps, &SymbolicLpsOptions::default())
     }
 
@@ -149,7 +149,7 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
     /// step against the size of each transition relation; it does not change the reachable set.
     ///
     /// See [SymbolicLps::with_options] for the levels that `manager` must have reserved.
-    pub fn with_grouping(manager: &LDDManagerRef, lps: L, grouping: &SummandGrouping) -> Result<Self, MercError> {
+    pub fn with_grouping(manager: &B, lps: L, grouping: &SummandGrouping) -> Result<Self, MercError> {
         let options = SymbolicLpsOptions {
             grouping: grouping.clone(),
             ..SymbolicLpsOptions::default()
@@ -162,15 +162,13 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
     ///
     /// The order is applied by permuting the state vector of `lps` itself, so that position `i` of
     /// the LPS that is encoded below is stored at level `i` of the diagrams.
-    pub fn with_options(manager: &LDDManagerRef, lps: L, options: &SymbolicLpsOptions) -> Result<Self, MercError> {
+    pub fn with_options(manager: &B, lps: L, options: &SymbolicLpsOptions) -> Result<Self, MercError> {
         let num_positions = lps.initial_state().len();
 
         // The `manager` must have at least `2 * n + 1` levels reserved. The
         // relations interleave a read and a write value per position, followed
         // by the action label.
-        manager.with_manager_exclusive(|m| {
-            m.add_vars(((2 * num_positions + 1) as LevelNo).saturating_sub(m.num_levels()));
-        });
+        manager.reserve_levels(2 * num_positions + 1);
 
         let patterns = read_write_patterns(&lps, num_positions)?;
         debug!(
@@ -188,7 +186,7 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
 
         // The interning starts with the values of the initial state, see `Interning::new`.
         let interning = Interning::new(lps.initial_state());
-        let initial_state = manager.with_manager_shared(|m| LDDFunction::singleton(m, &vec![0; num_positions]))?;
+        let initial_state = manager.singleton(&vec![0; num_positions])?;
 
         // Distribute the summands over the transition groups, and derive the read/write pattern each
         // group has to cover.
@@ -213,15 +211,18 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
             let read_indices: Vec<Value> = pattern.read_positions().map(|p| p as Value).collect();
             let write_indices: Vec<Value> = pattern.write_positions().map(|p| p as Value).collect();
 
-            let (meta, read_positions, write_positions, relation) =
-                manager.with_manager_shared(|m| -> Result<_, MercError> {
-                    let RelationMeta {
-                        meta,
-                        read_positions,
-                        write_positions,
-                    } = LDDFunction::relation_meta(m, &read_indices, &write_indices)?;
-                    Ok((meta, read_positions, write_positions, LDDFunction::empty_set(m)))
-                })?;
+            let read_levels: Vec<usize> = read_indices.iter().map(|&i| i as usize).collect();
+            let write_levels: Vec<usize> = write_indices.iter().map(|&i| i as usize).collect();
+            let BackendRelationMeta {
+                meta,
+                read_positions,
+                write_positions,
+            } = if L::HAS_LABELS {
+                manager.labeled_relation_meta(&read_levels, &write_levels)?
+            } else {
+                manager.relation_meta(&read_levels, &write_levels)?
+            };
+            let relation = manager.empty_set();
 
             groups.push(SymbolicLpsGroup {
                 indices,
@@ -244,7 +245,7 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
     }
 }
 
-impl<L: LPS> SymbolicLps<L> {
+impl<L: LPS, B: LddBackend> SymbolicLps<L, B> {
     /// Returns the wrapped `LPS` definition.
     pub fn lps(&self) -> &L {
         &self.lps
@@ -279,20 +280,21 @@ fn read_write_patterns<L: LPS>(lps: &L, num_positions: usize) -> Result<Vec<Read
         .collect()
 }
 
-impl<L> SymbolicLPS for SymbolicLps<L>
+impl<L, B> SymbolicLPS for SymbolicLps<L, B>
 where
     L: LPS + Sync,
     L::Value: Send,
     L::Label: Send,
+    B: LddBackend,
 {
-    type Backend = oxidd::ldd::LDDManagerRef;
-    type Group = SymbolicLpsGroup;
+    type Backend = B;
+    type Group = SymbolicLpsGroup<B>;
     type Learner<'a>
-        = ParallelLearner<'a, L>
+        = ParallelLearner<'a, L, B>
     where
         Self: 'a;
 
-    fn initial_state(&self) -> &LDDFunction {
+    fn initial_state(&self) -> &B::Ldd {
         &self.initial_state
     }
 
@@ -300,14 +302,14 @@ where
         &self.groups
     }
 
-    fn group_learner<'a>(&'a self, storage: &'a LDDManagerRef) -> Option<ParallelLearner<'a, L>> {
+    fn group_learner<'a>(&'a self, storage: &'a B) -> Option<ParallelLearner<'a, L, B>> {
         Some(ParallelLearner::new(self, storage))
     }
 }
 
 /// A group of summands of a [`SymbolicLps`], encoded as a single short-vector LDD
 /// transition relation that is learned on the fly during reachability.
-pub struct SymbolicLpsGroup {
+pub struct SymbolicLpsGroup<B: LddBackend = LDDManagerRef> {
     /// Indices of the summands in this group within the summands of the `LPS`, in increasing order.
     indices: Vec<usize>,
 
@@ -321,20 +323,20 @@ pub struct SymbolicLpsGroup {
     write_indices: Vec<Value>,
 
     /// Interleaved short-vector positions of `read_indices`.
-    read_positions: Vec<LevelNo>,
+    read_positions: Vec<usize>,
 
     /// Interleaved short-vector positions of `write_indices`.
-    write_positions: Vec<LevelNo>,
+    write_positions: Vec<usize>,
 
     /// Relational-product meta for `read_indices`/`write_indices`.
-    meta: LDDFunction,
+    meta: B::Ldd,
 
     /// The empty set: the relation is learned during exploration, which keeps it.
-    relation: LDDFunction,
+    relation: B::Ldd,
 }
 
-impl TransitionGroup for SymbolicLpsGroup {
-    fn relation(&self) -> &LDDFunction {
+impl<B: LddBackend> TransitionGroup<B> for SymbolicLpsGroup<B> {
+    fn relation(&self) -> &B::Ldd {
         &self.relation
     }
 
@@ -351,7 +353,7 @@ impl TransitionGroup for SymbolicLpsGroup {
             .then_some(self.read_indices.len() + self.write_indices.len())
     }
 
-    fn meta(&self) -> &LDDFunction {
+    fn meta(&self) -> &B::Ldd {
         &self.meta
     }
 }
@@ -384,7 +386,7 @@ impl<L: LPS> LearnScratch<L> {
     }
 }
 
-impl SymbolicLpsGroup {
+impl<B: LddBackend> SymbolicLpsGroup<B> {
     /// The length of the relation vectors: the interleaved read and write positions, followed by
     /// the interned action label when the `LPS` has labels.
     fn vector_len(&self) -> usize {
@@ -392,18 +394,26 @@ impl SymbolicLpsGroup {
     }
 }
 
-/// Learns the successors of one projected `short_state`, and unites the relation vector of every
-/// transition into `relation` with [`LDDFunction::union_cube`].
+/// The relation vectors that were enumerated, all of the same length, in one flat buffer.
+#[derive(Default)]
+struct Cubes {
+    flat: Vec<Value>,
+    count: usize,
+}
+
+/// Enumerates the successors of one projected `short_state`, and appends the relation vector of
+/// every transition to `cubes`.
 ///
-/// `union_cube` never waits for the worker pool, so a worker does not run other work of the pool
-/// while it holds its enumeration context.
-fn learn_one_state<L: LPS>(
+/// Nothing here touches the decision diagrams: the enumeration context is thread-affine and is held
+/// while this runs, and a diagram operation of a backend with work stealing could start another
+/// task on this thread that needs the same context. The cubes are united into a relation afterwards.
+fn enumerate_state<L: LPS, B: LddBackend>(
     lps: &L,
-    group: &SymbolicLpsGroup,
+    group: &SymbolicLpsGroup<B>,
     scratch: &mut LearnScratch<L>,
     enumerate: &mut <L::Summand as Summand>::Context,
     interning: &Interning<L>,
-    relation: &mut LDDFunction,
+    cubes: &mut Cubes,
     short_state: &[Value],
 ) -> Result<(), MercError> {
     debug_assert_eq!(
@@ -420,7 +430,7 @@ fn learn_one_state<L: LPS>(
             .lock()
             .get_by_index(value as usize)
             .expect("read value must already be interned");
-        scratch.interleaved[group.read_positions[k] as usize] = value;
+        scratch.interleaved[group.read_positions[k]] = value;
     }
 
     // Prepare the backend assignments for this state and collect the summands of this group
@@ -432,7 +442,7 @@ fn learn_one_state<L: LPS>(
     );
 
     // Enumerate the successors of every applicable summand, building the write side of each
-    // short transition vector and unioning it into the relation.
+    // short transition vector.
     //
     // A summand that does not write one of the group's write positions leaves it untouched
     // (the [`StateEffect::Positions`] contract), so `next_state` carries the source value
@@ -447,7 +457,7 @@ fn learn_one_state<L: LPS>(
             for (m, &write_index) in write_indices.iter().enumerate() {
                 let position = write_index as usize;
                 let (value, _) = interning.columns[position].lock().insert(next_state[position]);
-                interleaved[write_positions[m] as usize] = *value as Value;
+                interleaved[write_positions[m]] = *value as Value;
             }
 
             if L::HAS_LABELS {
@@ -455,31 +465,32 @@ fn learn_one_state<L: LPS>(
                 interleaved[action_position] = *label_index as Value;
             }
 
-            *relation = relation.union_cube(interleaved)?;
+            cubes.flat.extend_from_slice(interleaved);
+            cubes.count += 1;
             Ok(())
         })?;
     }
     Ok(())
 }
 
-/// The [`GroupLearner`] of a [`SymbolicLps`], which can be used from every worker of the pool. It
-/// iterates the projected states with `iter_par`, and every worker enumerates with an enumeration
-/// context of its own.
+/// The [`GroupLearner`] of a [`SymbolicLps`], which can be used from every worker of the pool. The
+/// projected states are divided in a few tasks per worker with [`LddOps::parallel_union`], and every
+/// worker enumerates with an enumeration context of its own.
 ///
 /// The enumeration contexts are created on the first use of every worker and kept for the lifetime
 /// of the learner, i.e. one exploration run, since creating a context can be expensive.
-pub struct ParallelLearner<'a, L: LPS> {
-    lps: &'a SymbolicLps<L>,
-    contexts: WorkerContexts<'a, <L::Summand as Summand>::Context>,
+pub struct ParallelLearner<'a, L: LPS, B: LddBackend = LDDManagerRef> {
+    lps: &'a SymbolicLps<L, B>,
+    contexts: WorkerContexts<'a, <L::Summand as Summand>::Context, B>,
 }
 
-impl<'a, L: LPS> ParallelLearner<'a, L> {
+impl<'a, L: LPS, B: LddBackend> ParallelLearner<'a, L, B> {
     /// Creates the learner of `lps` for one exploration run on the workers of `storage`.
-    pub fn new(lps: &'a SymbolicLps<L>, storage: &'a LDDManagerRef) -> Self {
+    pub fn new(lps: &'a SymbolicLps<L, B>, storage: &'a B) -> Self {
         Self {
             lps,
             contexts: WorkerContexts {
-                local: WorkerLocal::new(storage.workers().current_num_threads()),
+                local: WorkerLocal::new(storage.num_workers()),
                 storage,
             },
         }
@@ -487,54 +498,72 @@ impl<'a, L: LPS> ParallelLearner<'a, L> {
 }
 
 /// The enumeration context of every worker. They may be thread-affine, so they are dropped on their
-/// workers.
-struct WorkerContexts<'a, C> {
+/// workers when the backend can run something on each of them. Otherwise they are leaked.
+struct WorkerContexts<'a, C, B: LddBackend> {
     local: WorkerLocal<C>,
-    storage: &'a LDDManagerRef,
+    storage: &'a B,
 }
 
-impl<C> Drop for WorkerContexts<'_, C> {
+impl<C, B: LddBackend> Drop for WorkerContexts<'_, C, B> {
     fn drop(&mut self) {
         let local = &self.local;
-        self.storage.workers().broadcast(|_| local.clear_current());
+        self.storage.on_each_worker(&|| local.clear_current());
     }
 }
 
-impl<L> GroupLearner for ParallelLearner<'_, L>
+impl<L, B> GroupLearner<B> for ParallelLearner<'_, L, B>
 where
     L: LPS + Sync,
     L::Value: Send,
     L::Label: Send,
+    B: LddBackend,
 {
-    fn learn(&self, group: usize, projected: &LDDFunction) -> Result<LDDFunction, MercError> {
+    fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError> {
         let lps = &self.lps.lps;
+        let interning = &self.lps.interning;
         let group = &self.lps.groups[group];
+        let vector_len = group.vector_len();
 
-        // Every task of `iter_par` learns into a relation of its own. oxidd does not expose how far
-        // the calling operation may still split, so this always iterates in parallel; the pool's
-        // split depth bounds the nested splitting.
-        let (relation, _) = iter_par(
-            self.contexts.storage,
-            projected,
-            |manager| {
-                (
-                    LDDFunction::empty_set(manager),
-                    LearnScratch::new(lps, group.vector_len(), group.indices.len()),
-                )
-            },
-            |(relation, scratch), short_state| {
-                self.contexts.local.with(
-                    || lps.create_context(),
-                    |context| learn_one_state(lps, group, scratch, context, &self.lps.interning, relation, short_state),
-                )
-            },
-            |(a, scratch), (b, _)| Ok((a.union(&b)?, scratch)),
-        )?;
-        Ok(relation)
+        // Collect the projected states, which are far fewer than the transitions that are learned
+        // from them, and divide them over the workers.
+        let stride = group.read_indices.len();
+        let mut states: Vec<Value> = Vec::new();
+        let mut count = 0usize;
+        ops.for_each_vector(projected, &mut |vector| {
+            states.extend_from_slice(vector);
+            count += 1;
+        });
+        if count == 0 {
+            return Ok(ops.empty_set());
+        }
+
+        let tasks = count.min(ops.num_workers() * TASKS_PER_WORKER);
+        ops.parallel_union(tasks, &|task| {
+            let range = task * count / tasks..(task + 1) * count / tasks;
+
+            let mut cubes = Cubes::default();
+            self.contexts.local.with(
+                || lps.create_context(),
+                |context| {
+                    let mut scratch = LearnScratch::new(lps, vector_len, group.indices.len());
+                    for state in range {
+                        let short_state = &states[state * stride..(state + 1) * stride];
+                        enumerate_state(lps, group, &mut scratch, context, interning, &mut cubes, short_state)?;
+                    }
+                    Ok::<_, MercError>(())
+                },
+            )?;
+
+            let mut relation = ops.empty_set();
+            for cube in 0..cubes.count {
+                relation = ops.union_cube(&relation, &cubes.flat[cube * vector_len..(cube + 1) * vector_len])?;
+            }
+            Ok(relation)
+        })
     }
 }
 
-impl<L: LPS> fmt::Debug for SymbolicLps<L> {
+impl<L: LPS, B: LddBackend> fmt::Debug for SymbolicLps<L, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "SymbolicLps:")?;
         for (i, group) in self.groups.iter().enumerate() {
@@ -544,7 +573,7 @@ impl<L: LPS> fmt::Debug for SymbolicLps<L> {
     }
 }
 
-impl fmt::Debug for SymbolicLpsGroup {
+impl<B: LddBackend> fmt::Debug for SymbolicLpsGroup<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -756,6 +785,48 @@ mod tests {
                         "variable order {order:?}, strategy {strategy:?} changed the reachable states"
                     );
                 }
+            }
+        }
+    }
+
+    /// The same symbolic LPS explored on Sylvan finds the same states as on OxiDD, for every
+    /// strategy except saturation, which Sylvan does not have.
+    #[cfg(feature = "sylvan")]
+    #[test]
+    #[cfg_attr(miri, ignore)] // miri does not work with sylvan.
+    fn test_sylvan_backend_explores_the_same_states() {
+        use crate::LddOps;
+
+        let backend = crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+            workers: 2,
+            memory_cap: 256 << 20,
+            ..Default::default()
+        });
+        let bounds = [2, 3, 4];
+        let expected = bounds.iter().map(|bound| bound + 1).product::<usize>();
+
+        for strategy in [
+            ExplorationStrategy::BreadthFirst,
+            ExplorationStrategy::Chaining,
+            ExplorationStrategy::Fixpoint,
+            ExplorationStrategy::FixpointChaining,
+        ] {
+            for options in [
+                SymbolicLpsOptions::default(),
+                SymbolicLpsOptions {
+                    grouping: SummandGrouping::Simple,
+                    order: VariableOrder::Explicit(vec![2, 0, 1]),
+                },
+            ] {
+                let symbolic = SymbolicLps::with_options(&backend, GridLps::new(&bounds), &options)
+                    .expect("the encoding is valid");
+                let reachability_options = ReachabilityOptions {
+                    strategy,
+                    ..ReachabilityOptions::default()
+                };
+                let result = reachability_with_options(&backend, &symbolic, &reachability_options, &Timing::new())
+                    .expect("reachability succeeds");
+                assert_eq!(backend.len(&result.states) as usize, expected, "{strategy:?} on Sylvan");
             }
         }
     }

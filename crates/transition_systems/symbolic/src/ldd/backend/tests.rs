@@ -537,6 +537,7 @@ fn bench_manager_lock() {
     }
 }
 
+#[cfg(feature = "sylvan")]
 #[test]
 fn test_sylvan_parallel_map() {
     let backend = sylvan_backend();
@@ -547,7 +548,16 @@ fn test_sylvan_parallel_map() {
             .unwrap();
         let union = backend.parallel_union(count, &make).unwrap();
         assert_eq!(backend.vectors(&union), backend.vectors(&expected));
-        assert_eq!(backend.parallel_any(count, &|i| Ok(i == 3)).unwrap(), count > 3);
+        // Every index is evaluated, also after one of them is true, since callers rely on the side effects.
+        let evaluated = std::sync::atomic::AtomicUsize::new(0);
+        let any = backend
+            .parallel_any(count, &|i| {
+                evaluated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(i == 3)
+            })
+            .unwrap();
+        assert_eq!(any, count > 3);
+        assert_eq!(evaluated.into_inner(), count);
     }
     assert!(
         backend

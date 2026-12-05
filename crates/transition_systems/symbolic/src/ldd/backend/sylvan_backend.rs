@@ -76,6 +76,15 @@ impl LddOps for SylvanBackend {
         })
     }
 
+    fn labeled_relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<Ldd>, MercError> {
+        let (meta, read_positions, write_positions) = self.sylvan.labeled_relation_meta(read, write);
+        Ok(BackendRelationMeta {
+            meta,
+            read_positions,
+            write_positions,
+        })
+    }
+
     fn relational_successors(&self, set: &Ldd, relation: &Ldd, meta: &Ldd) -> Result<Ldd, MercError> {
         Ok(set.relational_successors(relation, meta))
     }
@@ -84,16 +93,22 @@ impl LddOps for SylvanBackend {
         Ok(set.relational_predecessors(relation, meta, universe))
     }
 
+    fn num_workers(&self) -> usize {
+        self.sylvan.workers().max(1)
+    }
+
     fn parallel_any(
         &self,
         count: usize,
         map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
     ) -> Result<bool, MercError> {
-        // The range is split over the Lace workers; after the first success or error the rest is skipped.
+        // The range is split over the Lace workers. Every `map(i)` is evaluated, since the callers use
+        // it for its side effects (learning transitions); only after an error the rest is skipped.
         let found = AtomicBool::new(false);
+        let failed = AtomicBool::new(false);
         let error: Mutex<Option<MercError>> = Mutex::new(None);
         self.sylvan.parallel_for(count, &|i| {
-            if found.load(Ordering::Relaxed) {
+            if failed.load(Ordering::Relaxed) {
                 return;
             }
             match map(i) {
@@ -101,7 +116,7 @@ impl LddOps for SylvanBackend {
                 Ok(false) => {}
                 Err(e) => {
                     error.lock().unwrap().get_or_insert(e);
-                    found.store(true, Ordering::Relaxed);
+                    failed.store(true, Ordering::Relaxed);
                 }
             }
         });

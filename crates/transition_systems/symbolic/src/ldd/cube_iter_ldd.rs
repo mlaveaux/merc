@@ -1,13 +1,6 @@
-use oxidd::Function;
-use oxidd::HasWorkers;
-use oxidd::ManagerRef;
-use oxidd::WorkerPool;
 use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::Value;
 use streaming_iterator::StreamingIterator;
-
-use crate::parallel_map_reduce;
 
 /// Owned `(value, down, right)` triple of an LDD node.
 pub struct Data(pub Value, pub LDDFunction, pub LDDFunction);
@@ -171,72 +164,6 @@ impl StreamingIterator for Iter {
     }
 }
 
-/// How many tasks per worker [`iter_par`] aims for, so that uneven sub-sets still balance.
-const TASKS_PER_WORKER: usize = 8;
-
-/// The number of levels that [`iter_par`] expands at most to find enough tasks.
-const MAX_SPLIT_LEVELS: usize = 8;
-
-/// Calls `f` for every vector of `ldd` on the workers of `storage`, see [`iter`].
-///
-/// The top levels of `ldd` are expanded into sub-sets until there are a few per worker (or
-/// [`MAX_SPLIT_LEVELS`] levels are expanded), and the sub-sets are divided over the workers with
-/// `join`; each is walked sequentially with [`iter`]. Every sub-set gets its own accumulator from
-/// `identity`, which gets the manager, and the accumulators are combined with `merge`, which must be
-/// associative; `f` is called with the accumulator of its sub-set. The first error that `f` or
-/// `merge` returns is returned, and the other sub-sets still run to completion.
-///
-/// All calls of `f` happen on the workers, so `f` can keep per-worker state in a
-/// [`merc_unsafety::WorkerLocal`].
-pub fn iter_par<A, E, I, F, M>(storage: &LDDManagerRef, ldd: &LDDFunction, identity: I, f: F, merge: M) -> Result<A, E>
-where
-    A: Send,
-    E: Send,
-    I: for<'id> Fn(&<LDDFunction as Function>::Manager<'id>) -> A + Sync,
-    F: Fn(&mut A, &[Value]) -> Result<(), E> + Sync,
-    M: Fn(A, A) -> Result<A, E> + Sync,
-{
-    let workers = storage.workers();
-    let target = workers.current_num_threads() * TASKS_PER_WORKER;
-
-    // Every task is a prefix together with the sub-set that continues it.
-    let mut tasks: Vec<(Vec<Value>, LDDFunction)> = vec![(Vec::new(), ldd.clone())];
-    for _ in 0..MAX_SPLIT_LEVELS {
-        if tasks.len() >= target || tasks.iter().all(|(_, set)| set.node().is_none()) {
-            break;
-        }
-        let mut expanded = Vec::with_capacity(tasks.len());
-        for (prefix, set) in tasks {
-            if set.node().is_none() {
-                expanded.push((prefix, set));
-                continue;
-            }
-            for Data(value, down, _) in iter_right(&set) {
-                let mut prefix = prefix.clone();
-                prefix.push(value);
-                expanded.push((prefix, down));
-            }
-        }
-        tasks = expanded;
-    }
-
-    storage.with_manager_shared(|manager| {
-        let run_task = |(prefix, set): &(Vec<Value>, LDDFunction)| -> Result<A, E> {
-            let mut acc = identity(manager);
-            let mut vector = prefix.clone();
-            let mut suffixes = iter(set);
-            while let Some(suffix) = suffixes.next() {
-                vector.truncate(prefix.len());
-                vector.extend_from_slice(suffix);
-                f(&mut acc, &vector)?;
-            }
-            Ok(acc)
-        };
-
-        workers.install(|| parallel_map_reduce(workers, 0..tasks.len(), &|i| run_task(&tasks[i]), &merge))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,44 +210,6 @@ mod tests {
         })
     }
 
-    /// `iter_par` visits every vector exactly once, for any number of workers.
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn test_random_iter_par() {
-        random_test(30, |rng| {
-            for threads in [1, 3] {
-                let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, threads);
-                manager.with_manager_exclusive(|m| {
-                    m.add_vars(10);
-                });
-
-                let set = random_vector_set(rng, 64, 6, 4);
-                let ldd = from_iter(&manager, set.iter());
-
-                let mut visited: Vec<Vec<Value>> = iter_par(
-                    &manager,
-                    &ldd,
-                    |_| Vec::new(),
-                    |acc: &mut Vec<Vec<Value>>, vector| -> Result<(), ()> {
-                        assert!(rayon::current_thread_index().is_some(), "f runs on a worker");
-                        acc.push(vector.to_vec());
-                        Ok(())
-                    },
-                    |mut a, b| {
-                        a.extend(b);
-                        Ok(a)
-                    },
-                )
-                .unwrap();
-                visited.sort();
-                let mut expected: Vec<Vec<Value>> = set.iter().cloned().collect();
-                expected.sort();
-                expected.dedup();
-                assert_eq!(visited, expected);
-            }
-        })
-    }
-
     /// The set containing only the empty vector has one vector, and the empty set none.
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -333,18 +222,5 @@ mod tests {
 
         let empty = manager.with_manager_shared(|m| LDDFunction::empty_set(m));
         assert_eq!(iter(&empty).count(), 0);
-
-        let count = iter_par(
-            &manager,
-            &ldd,
-            |_| 0usize,
-            |n, _| -> Result<(), ()> {
-                *n += 1;
-                Ok(())
-            },
-            |a, b| Ok(a + b),
-        )
-        .unwrap();
-        assert_eq!(count, 1);
     }
 }

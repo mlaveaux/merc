@@ -169,7 +169,7 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
             return Ok(false);
         }
 
-        let transitions = learner.learn(group, &new)?;
+        let transitions = learner.learn(ops, group, &new)?;
 
         // No lock is held during an LDD operation, which can wait for the pool. When another
         // worker extended the relation in the meantime, unite again with its result. The domain is

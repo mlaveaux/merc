@@ -10,6 +10,7 @@ use oxidd::ldd::Value;
 use crate::DependencyGraph;
 use crate::LddBackend;
 use crate::LddOf;
+use crate::LddOps;
 use crate::Relation;
 
 /// A generic trait for symbolic LDD-based state-space exploration.
@@ -68,8 +69,9 @@ pub trait GroupLearner<B: LddBackend = LDDManagerRef> {
     /// Returns the transitions of group `group` from the projected states `projected`, which are
     /// short vectors over the read indices of the group, in the layout of its relation.
     ///
-    /// Can be called from inside saturation, on any worker of the manager's pool.
-    fn learn(&self, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError>;
+    /// Can be called from inside saturation, on any worker of the backend; `ops` are the operations of the
+    /// caller, which are cheapest to use there.
+    fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError>;
 }
 
 /// The [`SymbolicLPS::Learner`] of an LTS whose relations are fixed; it has no values, so
@@ -77,7 +79,7 @@ pub trait GroupLearner<B: LddBackend = LDDManagerRef> {
 pub enum NoLearner {}
 
 impl<B: LddBackend> GroupLearner<B> for NoLearner {
-    fn learn(&self, _group: usize, _projected: &B::Ldd) -> Result<B::Ldd, MercError> {
+    fn learn(&self, _ops: &dyn LddOps<Ldd = B::Ldd>, _group: usize, _projected: &B::Ldd) -> Result<B::Ldd, MercError> {
         match *self {}
     }
 }

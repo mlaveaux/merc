@@ -92,6 +92,19 @@ impl LddOps for OxiddOps<'_, '_> {
         Ok(LDDFunction::singleton(self.manager, vector)?)
     }
 
+    fn num_workers(&self) -> usize {
+        self.backend.workers().current_num_threads()
+    }
+
+    fn union_cube(&self, set: &LDDFunction, cube: &[Value]) -> Result<LDDFunction, MercError> {
+        check_levels(self.manager, cube.len())?;
+        Ok(set.union_cube(cube)?)
+    }
+
+    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
+        self.backend.workers().broadcast(|_| f());
+    }
+
     fn union(&self, a: &LDDFunction, b: &LDDFunction) -> Result<LDDFunction, MercError> {
         let m = self.manager;
         Ok(LDDFunction::union_edge(m, 0, a.as_edge(m), b.as_edge(m))?)
@@ -245,6 +258,19 @@ impl LddOps for LDDManagerRef {
     fn singleton(&self, vector: &[Value]) -> Result<LDDFunction, MercError> {
         reserve_levels(self, vector.len());
         Ok(self.with_manager_shared(|m| LDDFunction::singleton(m, vector))?)
+    }
+
+    fn num_workers(&self) -> usize {
+        self.workers().current_num_threads()
+    }
+
+    fn union_cube(&self, set: &LDDFunction, cube: &[Value]) -> Result<LDDFunction, MercError> {
+        reserve_levels(self, cube.len());
+        Ok(set.union_cube(cube)?)
+    }
+
+    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
+        self.workers().broadcast(|_| f());
     }
 
     fn union(&self, a: &LDDFunction, b: &LDDFunction) -> Result<LDDFunction, MercError> {

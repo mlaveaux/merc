@@ -87,6 +87,12 @@ impl Sylvan {
         Sylvan { _private: () }
     }
 
+    /// Returns the number of Lace workers that are running.
+    pub fn workers(&self) -> usize {
+        // SAFETY: Only reads the number of workers that Lace has started.
+        unsafe { ffi::lace_workers() as usize }
+    }
+
     /// Returns the configuration that was used to start Sylvan.
     pub fn config(&self) -> &'static SylvanConfig {
         INITIALISED.get().expect("a Sylvan token implies initialisation")
@@ -198,30 +204,49 @@ impl Sylvan {
     ///
     /// Returns the meta and the levels in the relation of the read and written positions.
     pub fn relation_meta(&self, read: &[usize], write: &[usize]) -> (Ldd, Vec<usize>, Vec<usize>) {
+        self.relation_meta_with(read, write, false)
+    }
+
+    /// Like [`Sylvan::relation_meta`], for relations whose vectors end with one more value, an action label,
+    /// which is not part of the states. Without this the relation has a level beyond its meta, which
+    /// Sylvan's relational product treats as no match.
+    pub fn labeled_relation_meta(&self, read: &[usize], write: &[usize]) -> (Ldd, Vec<usize>, Vec<usize>) {
+        self.relation_meta_with(read, write, true)
+    }
+
+    fn relation_meta_with(&self, read: &[usize], write: &[usize], label: bool) -> (Ldd, Vec<usize>, Vec<usize>) {
         let length = read.iter().chain(write).max().map_or(0, |max| max + 1);
 
         let mut meta = Vec::new();
         let mut read_levels = Vec::new();
         let mut write_levels = Vec::new();
+        // The number of levels of a vector of the relation so far; skipped positions are not in it.
+        let mut level = 0;
         for i in 0..length {
             match (read.contains(&i), write.contains(&i)) {
                 (true, true) => {
-                    read_levels.push(meta.len());
-                    write_levels.push(meta.len() + 1);
+                    read_levels.push(level);
+                    write_levels.push(level + 1);
+                    level += 2;
                     meta.extend([META_READ, META_WRITE]);
                 }
                 (true, false) => {
-                    read_levels.push(meta.len());
+                    read_levels.push(level);
+                    level += 1;
                     meta.push(META_ONLY_READ);
                 }
                 (false, true) => {
-                    write_levels.push(meta.len());
+                    write_levels.push(level);
+                    level += 1;
                     meta.push(META_ONLY_WRITE);
                 }
                 (false, false) => meta.push(META_SKIP),
             }
         }
 
+        if label {
+            meta.push(META_LABEL);
+        }
         meta.push(META_END);
         (self.singleton(&meta), read_levels, write_levels)
     }
@@ -232,6 +257,8 @@ const META_READ: Value = 1;
 const META_WRITE: Value = 2;
 const META_ONLY_READ: Value = 3;
 const META_ONLY_WRITE: Value = 4;
+/// The action label that ends the vectors of a relation.
+const META_LABEL: Value = 5;
 /// Ends a relation meta: the remaining positions are not in the relation. `lddmc_relprev` requires it.
 const META_END: Value = u32::MAX;
 

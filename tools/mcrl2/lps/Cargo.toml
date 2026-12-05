@@ -14,6 +14,9 @@ doc = false
 [features]
 metrics = ["merc_lps/metrics"]
 
+# Allow `--backend sylvan` for symbolic exploration.
+sylvan = ["merc_symbolic/sylvan"]
+
 [dependencies]
 mcrl2 = { workspace = true, features = ["clap"] }
 merc_explore = { workspace = true, features = ["clap"] }
