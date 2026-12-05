@@ -127,12 +127,7 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
     }
 
     /// Learns the transitions of `group` from the full states `states`, see [`Self::learn_projected`].
-    pub fn learn<O: LddOps<Ldd = B::Ldd> + ?Sized>(
-        &self,
-        ops: &O,
-        group: usize,
-        states: &B::Ldd,
-    ) -> Result<bool, MercError> {
+    pub fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, states: &B::Ldd) -> Result<bool, MercError> {
         let Some(projection) = self.projection(group) else {
             return Ok(false);
         };
@@ -144,9 +139,9 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
     /// indices of the group) and unites them into its relation. With caching, only the projected
     /// states that are not in the domain are learned. Returns whether the relation grew; without a
     /// learner this does nothing and returns `false`.
-    pub fn learn_projected<O: LddOps<Ldd = B::Ldd> + ?Sized>(
+    pub fn learn_projected(
         &self,
-        ops: &O,
+        ops: &dyn LddOps<Ldd = B::Ldd>,
         group: usize,
         projected: &B::Ldd,
     ) -> Result<bool, MercError> {

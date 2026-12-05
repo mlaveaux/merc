@@ -518,12 +518,7 @@ where
     L::Label: Send,
     B: LddBackend,
 {
-    fn learn<O: LddOps<Ldd = B::Ldd> + ?Sized>(
-        &self,
-        ops: &O,
-        group: usize,
-        projected: &B::Ldd,
-    ) -> Result<B::Ldd, MercError> {
+    fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError> {
         let lps = &self.lps.lps;
         let interning = &self.lps.interning;
         let group = &self.lps.groups[group];

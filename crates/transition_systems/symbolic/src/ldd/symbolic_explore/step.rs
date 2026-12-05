@@ -15,7 +15,6 @@ use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOf;
 use crate::LddOps;
-use crate::OpsWork;
 use crate::SatCount;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
@@ -130,48 +129,12 @@ fn step<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
     progress: &TimeProgress<(usize, SatCount)>,
 ) -> Result<(LddOf<L::Backend>, LddOf<L::Backend>), MercError> {
     // The manager is acquired once for the whole step, see [`LddBackend::with_ops`].
-    storage.with_ops(StepWork {
-        storage,
-        lts,
-        relations,
-        todo,
-        options,
-        timing,
-        progress,
-    })
-}
-
-/// A single step, see [`step`], that runs with the operations of the backend.
-struct StepWork<'a, L: SymbolicLPS, T> {
-    storage: &'a L::Backend,
-    lts: &'a L,
-    relations: &'a LearnedRelations<'a, L::Backend, T>,
-    todo: &'a LddOf<L::Backend>,
-    options: &'a ReachabilityOptions,
-    timing: &'a Timing,
-    progress: &'a TimeProgress<(usize, SatCount)>,
-}
-
-impl<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync> OpsWork<L::Backend> for StepWork<'_, L, T> {
-    type Output = Result<(LddOf<L::Backend>, LddOf<L::Backend>), MercError>;
-
-    fn run<O: LddOps<Ldd = LddOf<L::Backend>>>(self, ops: &O) -> Self::Output {
-        step_with_ops(
-            ops,
-            self.storage,
-            self.lts,
-            self.relations,
-            self.todo,
-            self.options,
-            self.timing,
-            self.progress,
-        )
-    }
+    storage.with_ops(|ops| step_with_ops(ops, storage, lts, relations, todo, options, timing, progress))
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync, O: LddOps<Ldd = LddOf<L::Backend>> + ?Sized>(
-    ops: &O,
+fn step_with_ops<L: SymbolicLPS, T: GroupLearner<L::Backend> + Sync>(
+    ops: &dyn LddOps<Ldd = LddOf<L::Backend>>,
     storage: &L::Backend,
     lts: &L,
     relations: &LearnedRelations<'_, L::Backend, T>,
@@ -315,8 +278,8 @@ fn chaining_order<B: LddBackend, G: TransitionGroup<B>>(groups: &[G]) -> Vec<usi
 /// all groups learn at the same time, each in parallel itself, and then the relational products of
 /// all groups and their unions run as a balanced tree of `join`s
 /// ([`LddOps::parallel_union`]).
-fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync, O: LddOps<Ldd = B::Ldd> + ?Sized>(
-    ops: &O,
+fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync>(
+    ops: &dyn LddOps<Ldd = B::Ldd>,
     num_groups: usize,
     relations: &LearnedRelations<'_, B, T>,
     todo: &B::Ldd,

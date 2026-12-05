@@ -14,7 +14,6 @@ use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOf;
 use crate::LddOps;
-use crate::OpsWork;
 use crate::SaturationEvent;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
@@ -110,13 +109,14 @@ where
                 // Such a group projects every state onto the empty vector, so with the cached domain it
                 // learns at most once. The manager is acquired once for the whole pass.
                 pass += 1;
-                let (next, grew) = storage.with_ops(PassWork {
-                    relations,
-                    without_event: &without_event,
-                    events: &events,
-                    event_groups: &event_groups,
-                    states: &states,
-                    root: &root,
+                let (next, grew) = storage.with_ops(|ops| -> Result<_, MercError> {
+                    let mut grew = false;
+                    for &group in &without_event {
+                        grew |= relations.learn(ops, group, &states)?;
+                    }
+                    let (next, grew_saturating) =
+                        saturation_pass(ops, relations, &events, &event_groups, &states, &root)?;
+                    Ok((next, grew || grew_saturating))
                 })?;
 
                 let changed = next != states;
@@ -150,10 +150,18 @@ where
                 // The last pass learned at every group's top position for all reachable states, so the
                 // relations are complete for them.
                 info!("checking for deadlocks");
-                Some(storage.with_ops(DeadlockWork {
-                    relations,
-                    num_groups: lts.transition_groups().len(),
-                    states: &states,
+                Some(storage.with_ops(|ops| -> Result<_, MercError> {
+                    let mut candidates = states.clone();
+                    for group in 0..lts.transition_groups().len() {
+                        candidates = remove_states_with_successor(
+                            ops,
+                            &states,
+                            &relations.relation(group),
+                            relations.meta(group),
+                            &candidates,
+                        )?;
+                    }
+                    Ok(candidates)
                 })?)
             };
 
@@ -170,64 +178,9 @@ where
     })
 }
 
-/// One pass of saturation, that runs with the operations of the backend, see [`saturation_pass`].
-struct PassWork<'a, B: LddBackend, T> {
-    relations: &'a LearnedRelations<'a, B, T>,
-    without_event: &'a [usize],
-    events: &'a [SaturationEvent<B::Ldd>],
-    event_groups: &'a [EventGroup<B>],
-    states: &'a B::Ldd,
-    root: &'a Mutex<Option<B::Ldd>>,
-}
-
-impl<B: LddBackend, T: GroupLearner<B> + Sync> OpsWork<B> for PassWork<'_, B, T> {
-    type Output = Result<(B::Ldd, bool), MercError>;
-
-    fn run<O: LddOps<Ldd = B::Ldd>>(self, ops: &O) -> Self::Output {
-        let mut grew = false;
-        for &group in self.without_event {
-            grew |= self.relations.learn(ops, group, self.states)?;
-        }
-        let (next, grew_saturating) = saturation_pass(
-            ops,
-            self.relations,
-            self.events,
-            self.event_groups,
-            self.states,
-            self.root,
-        )?;
-        Ok((next, grew || grew_saturating))
-    }
-}
-
-/// Removes the states with a successor in any group from the reachable `states`, with the operations of the backend.
-struct DeadlockWork<'a, B: LddBackend, T> {
-    relations: &'a LearnedRelations<'a, B, T>,
-    num_groups: usize,
-    states: &'a B::Ldd,
-}
-
-impl<B: LddBackend, T: GroupLearner<B> + Sync> OpsWork<B> for DeadlockWork<'_, B, T> {
-    type Output = Result<B::Ldd, MercError>;
-
-    fn run<O: LddOps<Ldd = B::Ldd>>(self, ops: &O) -> Self::Output {
-        let mut candidates = self.states.clone();
-        for group in 0..self.num_groups {
-            candidates = remove_states_with_successor(
-                ops,
-                self.states,
-                &self.relations.relation(group),
-                self.relations.meta(group),
-                &candidates,
-            )?;
-        }
-        Ok(candidates)
-    }
-}
-
 /// Saturates `states` once, learning on the fly. Returns the result and whether a relation grew.
-fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync, O: LddOps<Ldd = B::Ldd> + ?Sized>(
-    ops: &O,
+fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
+    ops: &dyn LddOps<Ldd = B::Ldd>,
     relations: &LearnedRelations<'_, B, T>,
     events: &[SaturationEvent<B::Ldd>],
     event_groups: &[EventGroup<B>],
@@ -312,8 +265,8 @@ fn descend<B: LddBackend>(storage: &B, ldd: &B::Ldd, levels: usize) -> B::Ldd {
 /// Provides the relations of the saturation events to [`LddBackend::saturate`], learning the
 /// relations of their groups for the nodes the events are about to fire on, see
 /// [`Self::relation_for`]. It is `Sync` when the group learner is.
-struct OnTheFly<'r, 'a, B: LddBackend, T, O: ?Sized> {
-    ops: &'r O,
+struct OnTheFly<'r, 'a, B: LddBackend, T> {
+    ops: &'r dyn LddOps<Ldd = B::Ldd>,
     relations: &'r LearnedRelations<'a, B, T>,
     events: &'r [EventGroup<B>],
 
@@ -321,7 +274,7 @@ struct OnTheFly<'r, 'a, B: LddBackend, T, O: ?Sized> {
     grew: AtomicBool,
 }
 
-impl<B: LddBackend, T: GroupLearner<B>, O: LddOps<Ldd = B::Ldd> + ?Sized> OnTheFly<'_, '_, B, T, O> {
+impl<B: LddBackend, T: GroupLearner<B>> OnTheFly<'_, '_, B, T> {
     /// Learns the transitions of `event`'s group for the vectors of `set`, which start at the
     /// event's top position, and returns the group's relation. Called by saturation right before
     /// the event fires on `set`; an error stops saturation.

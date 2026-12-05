@@ -291,17 +291,6 @@ pub trait LddOps: Sync {
     }
 }
 
-/// Work that runs with the operations of a backend, see [`LddBackend::with_ops`].
-///
-/// This is a trait instead of a closure, because a closure cannot be generic over the type of the operations.
-pub trait OpsWork<B: LddBackend> {
-    /// What the work returns, which cannot borrow from the operations.
-    type Output;
-
-    /// Does the work with `ops`.
-    fn run<O: LddOps<Ldd = B::Ldd>>(self, ops: &O) -> Self::Output;
-}
-
 /// An LDD implementation, see the [module documentation](self).
 pub trait LddBackend: LddOps + Clone + Send {
     /// Remembers the counts of nodes between calls of [`LddBackend::len_cached`].
@@ -315,30 +304,12 @@ pub trait LddBackend: LddOps + Clone + Send {
     /// level for every position, Sylvan nothing. Must not be called inside `with_ops`.
     fn reserve_levels(&self, _levels: usize) {}
 
-    /// Runs `work` with the operations of this backend, acquiring what they need once instead of for every
+    /// Runs `f` with the operations of this backend, acquiring what they need once instead of for every
     /// operation, see the [module documentation](self#locking). The default passes the backend itself.
     ///
-    /// The operations have a type of their own, which `work` is generic over: for OxiDD it is branded with the
-    /// lifetime of the manager acquisition, so nothing of it can outlive the acquisition, and calls are not
-    /// virtual. Do not take exclusive access to the backend, or call [`LddBackend::reserve_levels`], inside `work`.
-    fn with_ops<W: OpsWork<Self>>(&self, work: W) -> W::Output {
-        work.run(self)
-    }
-
-    /// Like [`LddBackend::with_ops`] for a closure, which gets the operations as a trait object. Prefer `with_ops`
-    /// in code that applies many operations.
-    fn with_dyn_ops<R>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R) -> R {
-        struct Dyn<F>(F);
-
-        impl<B: LddBackend, R, F: FnOnce(&dyn LddOps<Ldd = B::Ldd>) -> R> OpsWork<B> for Dyn<F> {
-            type Output = R;
-
-            fn run<O: LddOps<Ldd = B::Ldd>>(self, ops: &O) -> R {
-                (self.0)(ops)
-            }
-        }
-
-        self.with_ops(Dyn(f))
+    /// Do not take exclusive access to the backend, or call [`LddBackend::reserve_levels`], inside `f`.
+    fn with_ops<R>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R) -> R {
+        f(self)
     }
 
     /// Runs `f`, in a context in which the operations of this backend are cheapest.

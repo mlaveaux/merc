@@ -27,7 +27,6 @@ use crate::parallel_map_reduce;
 use super::BackendRelationMeta;
 use super::LddBackend;
 use super::LddOps;
-use super::OpsWork;
 use super::ProgressCallback;
 use super::RelationCallback;
 use super::SaturationEvent;
@@ -348,7 +347,7 @@ impl LddOps for LDDManagerRef {
         count: usize,
         map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
     ) -> Result<bool, MercError> {
-        self.with_dyn_ops(|ops| ops.parallel_any(count, map))
+        self.with_ops(|ops| ops.parallel_any(count, map))
     }
 
     fn parallel_union(
@@ -356,7 +355,7 @@ impl LddOps for LDDManagerRef {
         count: usize,
         map: &(dyn Fn(usize) -> Result<LDDFunction, MercError> + Sync),
     ) -> Result<LDDFunction, MercError> {
-        self.with_dyn_ops(|ops| ops.parallel_union(count, map))
+        self.with_ops(|ops| ops.parallel_union(count, map))
     }
 
     fn supports_saturation(&self) -> bool {
@@ -370,7 +369,7 @@ impl LddOps for LDDManagerRef {
         relation: &RelationCallback<'_, LDDFunction>,
         progress: Option<&ProgressCallback<'_, LDDFunction>>,
     ) -> Result<LDDFunction, MercError> {
-        self.with_dyn_ops(|ops| ops.saturate(set, events, relation, progress))
+        self.with_ops(|ops| ops.saturate(set, events, relation, progress))
     }
 }
 
@@ -385,9 +384,8 @@ impl LddBackend for LDDManagerRef {
         reserve_levels(self, levels);
     }
 
-    fn with_ops<W: OpsWork<Self>>(&self, work: W) -> W::Output {
-        // The operations are generic over the brand `'id` of this acquisition of the manager.
-        self.with_manager_shared(|manager| work.run(&OxiddOps { manager, backend: self }))
+    fn with_ops<R>(&self, f: impl FnOnce(&dyn LddOps<Ldd = LDDFunction>) -> R) -> R {
+        self.with_manager_shared(|manager| f(&OxiddOps { manager, backend: self }))
     }
 
     fn log_statistics(&self) {

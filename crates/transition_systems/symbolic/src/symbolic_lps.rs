@@ -71,12 +71,7 @@ pub trait GroupLearner<B: LddBackend = LDDManagerRef> {
     ///
     /// Can be called from inside saturation, on any worker of the backend; `ops` are the operations of the
     /// caller, which are cheapest to use there.
-    fn learn<O: LddOps<Ldd = B::Ldd> + ?Sized>(
-        &self,
-        ops: &O,
-        group: usize,
-        projected: &B::Ldd,
-    ) -> Result<B::Ldd, MercError>;
+    fn learn(&self, ops: &dyn LddOps<Ldd = B::Ldd>, group: usize, projected: &B::Ldd) -> Result<B::Ldd, MercError>;
 }
 
 /// The [`SymbolicLPS::Learner`] of an LTS whose relations are fixed; it has no values, so
@@ -84,12 +79,7 @@ pub trait GroupLearner<B: LddBackend = LDDManagerRef> {
 pub enum NoLearner {}
 
 impl<B: LddBackend> GroupLearner<B> for NoLearner {
-    fn learn<O: LddOps<Ldd = B::Ldd> + ?Sized>(
-        &self,
-        _ops: &O,
-        _group: usize,
-        _projected: &B::Ldd,
-    ) -> Result<B::Ldd, MercError> {
+    fn learn(&self, _ops: &dyn LddOps<Ldd = B::Ldd>, _group: usize, _projected: &B::Ldd) -> Result<B::Ldd, MercError> {
         match *self {}
     }
 }

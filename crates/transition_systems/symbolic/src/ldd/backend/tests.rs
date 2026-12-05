@@ -217,7 +217,7 @@ fn check_reachability<B: LddBackend>(backend: &B, rng: &mut StdRng) {
 /// The operations inside [`LddBackend::with_ops`], which acquire the manager only once, must agree with the model.
 fn check_with_ops<B: LddBackend>(backend: &B, iterations: usize) {
     backend.reserve_levels(2 * LENGTH);
-    backend.with_dyn_ops(|ops| {
+    backend.with_ops(|ops| {
         random_test(iterations, |rng| {
             check_set_operations(ops, rng);
             check_relations(ops, rng);
@@ -282,9 +282,9 @@ fn test_oxidd_ops_context() {
 #[test]
 fn test_oxidd_ops_context_needs_reserved_levels() {
     let backend = oxidd_backend();
-    assert!(backend.with_dyn_ops(|ops| ops.singleton(&[1, 2])).is_err());
+    assert!(backend.with_ops(|ops| ops.singleton(&[1, 2])).is_err());
     backend.reserve_levels(2);
-    assert!(backend.with_dyn_ops(|ops| ops.singleton(&[1, 2])).is_ok());
+    assert!(backend.with_ops(|ops| ops.singleton(&[1, 2])).is_ok());
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn bench_manager_lock() {
             for t in 0..threads {
                 let backend = &manager;
                 scope.spawn(move || {
-                    backend.with_dyn_ops(|ops| {
+                    backend.with_ops(|ops| {
                         let mut set = ops.empty_set();
                         for i in 0..n {
                             let single = ops.singleton(&[t as u32, i % 13, i % 1000]).unwrap();
@@ -636,7 +636,7 @@ fn bench_backend<B: LddBackend>(name: &str, workers: usize, backend: &B) {
         let t = Instant::now();
         let s = backend
             .scope(|| {
-                backend.with_dyn_ops(|ops| {
+                backend.with_ops(|ops| {
                     relations.iter().try_fold(ops.empty_set(), |acc, (r, m)| {
                         ops.union(&acc, &ops.relational_successors(for_seq, r, m)?)
                     })

@@ -2775,7 +2775,6 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 [[package]]
 name = "sylvan-sys"
 version = "2.0.0"
-source = "git+https://github.com/mlaveaux/sylvan-sys?rev=5f78a3f28a7b4158386530ce6e3e881acd1102fb#5f78a3f28a7b4158386530ce6e3e881acd1102fb"
 dependencies = [
  "bindgen 0.72.1",
  "cargo-emit",
