@@ -170,7 +170,7 @@ impl VariabilityParityGame {
             )?;
 
             // If there are configurations not covered by the outgoing edges, the game is not total.
-            if minus(&self.configuration, &covered)?.satisfiable() {
+            if minus(manager_ref, &self.configuration, &covered)?.satisfiable() {
                 return Ok(false);
             }
         }
@@ -252,7 +252,11 @@ impl PG for VariabilityParityGame {
 impl fmt::Display for VariabilityParityGame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Variability Parity Game:")?;
-        writeln!(f, "Configuration BDD: {}", FormatConfigSet(self.configuration()))?;
+        writeln!(
+            f,
+            "Configuration BDD: {}",
+            FormatConfigSet::from_function(self.configuration())
+        )?;
 
         for v in self.iter_vertices() {
             write!(
@@ -268,7 +272,7 @@ impl fmt::Display for VariabilityParityGame {
                 if !first {
                     write!(f, ", ")?;
                 }
-                write!(f, "(v{}, {})", edge.to(), FormatConfigSet(edge.label()))?;
+                write!(f, "(v{}, {})", edge.to(), FormatConfigSet::from_function(edge.label()))?;
                 first = false;
             }
 

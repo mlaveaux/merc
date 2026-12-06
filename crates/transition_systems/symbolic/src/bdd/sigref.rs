@@ -1,5 +1,4 @@
 use std::fmt;
-use std::ops::Range;
 
 use itertools::Itertools;
 use log::debug;
@@ -9,38 +8,20 @@ use merc_io::TimeProgress;
 use merc_lts::TransitionLabel;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
-use oxidd::BooleanFunction;
-use oxidd::BooleanFunctionQuant;
-use oxidd::BooleanOperator;
-use oxidd::Function;
-use oxidd::HasLevel;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::Node;
+use oxidd::LevelNo;
 use oxidd::VarNo;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
-use oxidd::error::DuplicateVarName;
 use oxidd::util::OptBool;
-use oxidd::util::OutOfMemory;
-use oxidd::util::Ref;
-use oxidd_core::function::EdgeOfFunc;
-use oxidd_core::function::OwnEdgeOfFunc;
-use oxidd_core::util::EdgeDropGuard;
-use oxidd_dump::Visualizer;
-use oxidd_rules_bdd::simple::BDDTerminal;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
+use crate::BddBackend;
+use crate::BddOps;
 use crate::CubeIterAll;
-use crate::SatCountCache;
+use crate::OxiddBddBackend;
 use crate::SummandGroupBdd;
 use crate::SymbolicLtsBdd;
 use crate::ValuesIter;
-use crate::approx_satcount;
-use crate::collect_children;
 use crate::compute_vars_bdd;
-use crate::reduce;
 use crate::required_bits_64;
 use crate::to_value;
 use crate::variable_rename;
@@ -54,15 +35,15 @@ use crate::variable_rename;
 ///
 /// > Tom van Dijk and Jaco van de Pol. Multi-core Symbolic Bisimulation
 /// > Minimization.
-pub fn sigref_symbolic<L: TransitionLabel>(
-    manager_ref: &BDDManagerRef,
-    lts: &SymbolicLtsBdd<L>,
+pub fn sigref_symbolic<L: TransitionLabel, B: BddBackend>(
+    manager_ref: &B,
+    lts: &SymbolicLtsBdd<L, B>,
     timing: &Timing,
     split_signature: bool,
     extend_relation: bool,
     merge_transitions: bool,
     visualize: bool,
-) -> Result<(BDDFunction, Vec<VarNo>, usize), MercError> {
+) -> Result<(B::Bdd, Vec<VarNo>, usize), MercError> {
     if merge_transitions && !extend_relation {
         debug!("merge_transitions requires full-domain transition relations; enabling relation extension");
     }
@@ -84,12 +65,12 @@ pub fn sigref_symbolic<L: TransitionLabel>(
 /// and write variables then cover the full state domain. When `merge_transitions`
 /// is set, the (extended) relations are then combined into a single transition
 /// group covering the full state domain.
-fn preprocess_lts<L: TransitionLabel>(
-    manager_ref: &BDDManagerRef,
-    lts: &SymbolicLtsBdd<L>,
+fn preprocess_lts<L: TransitionLabel, B: BddBackend>(
+    manager_ref: &B,
+    lts: &SymbolicLtsBdd<L, B>,
     extend_relations: bool,
     merge_transitions: bool,
-) -> Result<SymbolicLtsBdd<L>, MercError> {
+) -> Result<SymbolicLtsBdd<L, B>, MercError> {
     if !extend_relations && !merge_transitions {
         let groups = lts
             .transition_groups()
@@ -106,10 +87,10 @@ fn preprocess_lts<L: TransitionLabel>(
     }
 
     // Extend each transition relation to the full state/next-state domain.
-    let mut groups: Vec<SummandGroupBdd> = lts
+    let mut groups: Vec<SummandGroupBdd<B>> = lts
         .transition_groups()
         .iter()
-        .map(|group| -> Result<SummandGroupBdd, MercError> {
+        .map(|group| -> Result<SummandGroupBdd<B>, MercError> {
             let relation = extend_relation(
                 manager_ref,
                 group.relation(),
@@ -126,9 +107,9 @@ fn preprocess_lts<L: TransitionLabel>(
         .collect::<Result<Vec<_>, MercError>>()?;
 
     if merge_transitions && !groups.is_empty() {
-        let mut merged_relation = manager_ref.with_manager_shared(|manager| BDDFunction::f(manager));
+        let mut merged_relation = manager_ref.f();
         for group in &groups {
-            merged_relation = merged_relation.or(group.relation())?;
+            merged_relation = manager_ref.or(&merged_relation, group.relation())?;
         }
         groups = vec![SummandGroupBdd::new(
             merged_relation,
@@ -141,21 +122,20 @@ fn preprocess_lts<L: TransitionLabel>(
 }
 
 /// Implementation of [sigref_symbolic] on an already preprocessed LTS.
-fn sigref_symbolic_impl<L: TransitionLabel>(
-    manager_ref: &BDDManagerRef,
-    lts: &SymbolicLtsBdd<L>,
+fn sigref_symbolic_impl<L: TransitionLabel, B: BddBackend>(
+    manager_ref: &B,
+    lts: &SymbolicLtsBdd<L, B>,
     timing: &Timing,
     split_signature: bool,
     visualize: bool,
-) -> Result<(BDDFunction, Vec<VarNo>, usize), MercError> {
+) -> Result<(B::Bdd, Vec<VarNo>, usize), MercError> {
     let split_partition_groups = if split_signature {
         combine_transition_groups(manager_ref, lts)?
     } else {
         Vec::new()
     };
 
-    let mut satcount_cache = SatCountCache::new();
-    let num_of_states = approx_satcount(lts.states(), lts.state_variables().len() as VarNo, &mut satcount_cache);
+    let num_of_states = manager_ref.sat_count(lts.states(), lts.state_variables(), &mut B::SatCountCache::default());
     let num_of_block_bits = (num_of_states.as_f64().log2().ceil() as u32).max(1);
     debug!("Number of block bits: {}", num_of_block_bits);
 
@@ -164,12 +144,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
         .collect::<Vec<String>>();
 
     // Create variables in the BDD manager
-    let block_variable_indices: Vec<VarNo> = manager_ref
-        .with_manager_exclusive(|manager| -> Result<Range<VarNo>, DuplicateVarName> {
-            manager.add_named_vars(block_variable_names)
-        })
-        .map_err(|e| format!("Failed to create variables: {e}"))?
-        .collect();
+    let block_variable_indices: Vec<VarNo> = manager_ref.add_vars(block_variable_names)?.collect();
 
     // Create BDD functions for the block variables
     let block_variables_bdds = compute_vars_bdd(manager_ref, &block_variable_indices)?.0;
@@ -178,7 +153,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
     // iterations (cleared each iteration). `claimed_blocks` records which old block ids have already
     // been claimed (reused as-is) this iteration; `next_fresh_id` is the persistent counter handing
     // out new block ids for splits, so num_of_blocks == next_fresh_id once refine returns.
-    let mut refine_cache: FxHashMap<(BDDFunction, BDDFunction), BDDFunction> = FxHashMap::default();
+    let mut refine_cache: FxHashMap<(B::Bdd, B::Bdd), B::Bdd> = FxHashMap::default();
     let mut claimed_blocks: FxHashSet<u64> = FxHashSet::default();
     let mut next_fresh_id: u64 = 1;
 
@@ -208,14 +183,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
         .collect::<Vec<VarNo>>();
 
     // Stores the partition of the states as BDD.
-    let mut partition = lts.states().and(&manager_ref.with_manager_shared(
-        |manager| -> Result<BDDFunction, OutOfMemory> {
-            Ok(BDDFunction::from_edge(
-                manager,
-                encode_block(manager, &block_variables_bdds, 0)?,
-            ))
-        },
-    )?)?;
+    let mut partition = manager_ref.and(lts.states(), &encode_block(manager_ref, &block_variables_bdds, 0)?)?;
 
     // In the sigref algorithm, the partition is defined over the next state. When we compute the signature
     // we then get (s, a, b), since in the signature we need to consider the block of the next state.
@@ -234,16 +202,13 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
 
     if visualize {
         // Visualize the initial partition.
-        manager_ref.with_manager_shared(|manager| {
-            Visualizer::new()
-                .add("initial_partition", manager, [&partition])
-                .serve()
-        })?;
+        manager_ref.visualize("initial_partition", &[&partition])?;
     }
 
     trace!(
         "Initial partition: {}",
         PartitionDisplay::new(
+            manager_ref,
             &partition,
             &partition_variables,
             lts.state_variable_num_of_bits(),
@@ -253,7 +218,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
 
     // Quantification BDD per transition group, derived from the (already
     // preprocessed) write variables of that group.
-    let relation_quantified_next_state_vars: Vec<BDDFunction> = lts
+    let relation_quantified_next_state_vars: Vec<B::Bdd> = lts
         .transition_groups()
         .iter()
         .map(|group| -> Result<_, MercError> { Ok(compute_vars_bdd(manager_ref, group.write_variables())?.1) })
@@ -267,8 +232,8 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
         trace!("Iteration {} ({} blocks)", iteration, num_of_blocks);
 
         // Compute the new signatures w.r.t. the previous partition.
-        let signature = timing.measure("signature", || -> Result<BDDFunction, OutOfMemory> {
-            let mut signature = manager_ref.with_manager_shared(|manager| BDDFunction::f(manager));
+        let signature = timing.measure("signature", || -> Result<B::Bdd, MercError> {
+            let mut signature = manager_ref.f();
 
             // Select which transition groups to combine in this iteration: either a single
             // partition class (split signature) or all groups at once.
@@ -285,6 +250,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
                 // after the s -> s' rename below, would conflate states.
                 let group_signature = timing.measure(&format!("group_signature_{}", index), || {
                     signature_strong(
+                        manager_ref,
                         &partition,
                         lts.transition_groups()[index].relation(),
                         &relation_quantified_next_state_vars[index],
@@ -292,7 +258,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
                 })?;
 
                 let group_signature = variable_rename(manager_ref, &group_signature, &state_substitution)?;
-                signature = timing.measure("signature_or", || signature.or(&group_signature))?;
+                signature = timing.measure("signature_or", || manager_ref.or(&signature, &group_signature))?;
             }
 
             Ok(signature)
@@ -302,6 +268,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
             "Signature at iteration {}: {}",
             iteration,
             SignatureDisplay::new(
+                manager_ref,
                 &signature,
                 &signature_variables,
                 lts.state_variable_num_of_bits(),
@@ -312,11 +279,7 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
 
         if visualize {
             // Visualize the computed signature.
-            manager_ref.with_manager_shared(|manager| {
-                Visualizer::new()
-                    .add(&format!("signature_{iteration}"), manager, [&signature])
-                    .serve()
-            })?;
+            manager_ref.visualize(&format!("signature_{iteration}"), &[&signature])?;
         }
 
         // Build the new partition based on the signatures.
@@ -335,17 +298,14 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
 
         if visualize {
             // Visualize the current partition.
-            manager_ref.with_manager_shared(|manager| {
-                Visualizer::new()
-                    .add(&format!("partition_{iteration}"), manager, [&partition])
-                    .serve()
-            })?;
+            manager_ref.visualize(&format!("partition_{iteration}"), &[&partition])?;
         }
 
         trace!(
             "Partition at iteration {}: {}",
             iteration,
             PartitionDisplay::new(
+                manager_ref,
                 &partition,
                 &partition_variables,
                 lts.state_variable_num_of_bits(),
@@ -396,39 +356,36 @@ fn sigref_symbolic_impl<L: TransitionLabel>(
 ///
 /// Two transition groups are combined if they share action labels, this ensures that in split signature mode
 /// the action labels of all transition groups are disjoint.
-fn combine_transition_groups<L: TransitionLabel>(
-    manager_ref: &BDDManagerRef,
-    lts: &SymbolicLtsBdd<L>,
+fn combine_transition_groups<L: TransitionLabel, B: BddBackend>(
+    manager_ref: &B,
+    lts: &SymbolicLtsBdd<L, B>,
 ) -> Result<Vec<Vec<usize>>, MercError> {
     // In split signature mode we must ensure that the action labels of all transition groups are disjoint. We do this by merging
     // transition groups that share action labels.
 
     // Cube over the state and next-state variables; quantifying these out of a relation leaves
     // only the action labels.
-    let state_and_next_state_vars = manager_ref.with_manager_shared(|manager| -> Result<_, OutOfMemory> {
-        let mut bdd: BDDFunction = BDDFunction::t(manager);
-
-        for var in lts.state_variables().iter().chain(lts.next_state_variables().iter()) {
-            let var = BDDFunction::var(manager, *var)?;
-            bdd = bdd.and(&var)?;
-        }
-
-        Ok(bdd)
-    })?;
+    let all_state_variables: Vec<VarNo> = lts
+        .state_variables()
+        .iter()
+        .chain(lts.next_state_variables().iter())
+        .copied()
+        .collect();
+    let state_and_next_state_vars = manager_ref.var_cube(&all_state_variables)?;
 
     // Compute the action labels for all transition groups.
     let representatives = lts
         .transition_groups()
         .iter()
-        .map(|group| group.relation().exists(&state_and_next_state_vars))
-        .collect::<Result<Vec<BDDFunction>, OutOfMemory>>()?;
+        .map(|group| manager_ref.exists(group.relation(), &state_and_next_state_vars))
+        .collect::<Result<Vec<B::Bdd>, MercError>>()?;
 
     // Build connected components under "shares an action label". For each class we cache the
     // union of its members' action-label BDDs so the overlap test stays a single `and` per
     // pair, and we absorb every overlapping class — the relation is not transitive, so a
     // single-pass check against one representative per class would miss merges that chain
     // through other groups.
-    let mut classes: Vec<(Vec<usize>, BDDFunction)> = Vec::new();
+    let mut classes: Vec<(Vec<usize>, B::Bdd)> = Vec::new();
 
     for (i, representative) in representatives.iter().enumerate().take(lts.transition_groups().len()) {
         let mut merged_members = vec![i];
@@ -436,10 +393,10 @@ fn combine_transition_groups<L: TransitionLabel>(
 
         let mut j = 0;
         while j < classes.len() {
-            if classes[j].1.and(&merged_rep)?.satisfiable() {
+            if !manager_ref.is_false(&manager_ref.and(&classes[j].1, &merged_rep)?) {
                 let (members, rep) = classes.remove(j);
                 merged_members.extend(members);
-                merged_rep = merged_rep.or(&rep)?;
+                merged_rep = manager_ref.or(&merged_rep, &rep)?;
             } else {
                 j += 1;
             }
@@ -464,12 +421,13 @@ fn combine_transition_groups<L: TransitionLabel>(
 /// over the states, next states and the action label bits.
 ///
 /// > ∃ s'. (relation(s, s', a) ∧ P(s', b))
-fn signature_strong(
-    partition: &BDDFunction,
-    relation: &BDDFunction,
-    next_state_vars: &BDDFunction,
-) -> Result<BDDFunction, OutOfMemory> {
-    partition.apply_exists(BooleanOperator::And, relation, next_state_vars)
+fn signature_strong<O: BddOps + ?Sized>(
+    ops: &O,
+    partition: &O::Bdd,
+    relation: &O::Bdd,
+    next_state_vars: &O::Bdd,
+) -> Result<O::Bdd, MercError> {
+    ops.and_exists(partition, relation, next_state_vars)
 }
 
 /// Refines the partition w.r.t. the given signature by assigning block numbers
@@ -484,130 +442,116 @@ fn signature_strong(
 ///
 /// > For all states s, t it holds that P(s) == P(t) iff signature(s) == signature(t)
 #[allow(clippy::too_many_arguments)]
-fn refine(
-    manager_ref: &BDDManagerRef,
-    cache: &mut FxHashMap<(BDDFunction, BDDFunction), BDDFunction>,
+fn refine<B: BddBackend>(
+    manager_ref: &B,
+    cache: &mut FxHashMap<(B::Bdd, B::Bdd), B::Bdd>,
     claimed_blocks: &mut FxHashSet<u64>,
     next_fresh_id: &mut u64,
-    block_variables_bdds: &[BDDFunction],
+    block_variables_bdds: &[B::Bdd],
     next_state_variables: &[VarNo],
-    signature: &BDDFunction,
-    partition: &BDDFunction,
-) -> Result<BDDFunction, MercError> {
+    signature: &B::Bdd,
+    partition: &B::Bdd,
+) -> Result<B::Bdd, MercError> {
     debug_assert!(
-        check_partition_function(manager_ref, partition, next_state_variables)?,
+        check_partition_function(manager_ref, partition, next_state_variables),
         "The given partition function is not a valid partition function"
     );
 
-    manager_ref.with_manager_shared(|manager| {
+    manager_ref.with_bdd_ops(|ops| {
+        let next_state_levels = next_state_variables.iter().map(|var| ops.var_to_level(*var)).collect();
         let mut ctx = RefineContext {
-            manager,
+            ops,
             cache,
             claimed_blocks,
             next_fresh_id,
             block_variables_bdds,
-            next_state_variables,
+            next_state_levels,
         };
 
-        Ok(BDDFunction::from_edge(
-            manager,
-            refine_edge(&mut ctx, signature.as_edge(manager), partition.as_edge(manager))?,
-        ))
+        refine_rec(&mut ctx, signature, partition)
     })
 }
 
-/// Shared state threaded through the [refine_edge] recursion.
-struct RefineContext<'a, 'id: 'a> {
-    manager: &'a <BDDFunction as Function>::Manager<'id>,
-    cache: &'a mut FxHashMap<(BDDFunction, BDDFunction), BDDFunction>,
+/// Shared state threaded through the [refine_rec] recursion.
+struct RefineContext<'a, O: BddOps + ?Sized> {
+    ops: &'a O,
+    cache: &'a mut FxHashMap<(O::Bdd, O::Bdd), O::Bdd>,
     /// Old block ids already claimed by some signature this iteration; their states' partition BDD
     /// is returned as-is so the id is reused without reallocation.
     claimed_blocks: &'a mut FxHashSet<u64>,
     /// Strictly increasing counter for block ids allocated due to splits. Persisted across
     /// iterations so fresh ids never collide with ids carried over from the previous partition.
     next_fresh_id: &'a mut u64,
-    block_variables_bdds: &'a [BDDFunction],
-    next_state_variables: &'a [VarNo],
+    block_variables_bdds: &'a [O::Bdd],
+    /// The levels of the next state variables.
+    next_state_levels: FxHashSet<LevelNo>,
 }
 
 /// Recursive implementation of the [refine] function.
-fn refine_edge<'id>(
-    ctx: &mut RefineContext<'_, 'id>,
-    signature: Ref<EdgeOfFunc<'id, BDDFunction>>,
-    partition: Ref<EdgeOfFunc<'id, BDDFunction>>,
-) -> Result<OwnEdgeOfFunc<'id, BDDFunction>, OutOfMemory> {
-    let manager = ctx.manager;
+fn refine_rec<O: BddOps + ?Sized>(
+    ctx: &mut RefineContext<'_, O>,
+    signature: &O::Bdd,
+    partition: &O::Bdd,
+) -> Result<O::Bdd, MercError> {
+    let ops = ctx.ops;
 
-    let plevel = match manager.get_node(partition) {
-        Node::Terminal(terminal) => {
-            if terminal == BDDTerminal::False {
-                // In this case the state is not part of the partition function, so return empty.
-                return Ok(manager.clone_edge(partition));
-            }
-
-            unreachable!("There are always block variables, so cannot be true terminal");
+    let Some((plevel, p_high, p_low)) = ops.cofactors(partition) else {
+        if ops.is_false(partition) {
+            // In this case the state is not part of the partition function, so return empty.
+            return Ok(partition.clone());
         }
-        Node::Inner(node) => node.level(),
+
+        unreachable!("There are always block variables, so cannot be true terminal");
     };
 
-    if let Some(cached) = ctx.cache.get(&(
-        BDDFunction::from_edge(manager, manager.clone_edge(signature)),
-        BDDFunction::from_edge(manager, manager.clone_edge(partition)),
-    )) {
-        return Ok(manager.clone_edge(cached.as_edge(manager)));
+    let key = (signature.clone(), partition.clone());
+    if let Some(cached) = ctx.cache.get(&key) {
+        return Ok(cached.clone());
     }
 
     // topVar
-    let lowest_level = {
-        let slevel = match manager.get_node(signature) {
-            Node::Terminal(_) => plevel,
-            Node::Inner(node) => node.level(),
-        };
-        plevel.min(slevel)
+    let signature_node = ops.cofactors(signature);
+    let lowest_level = match &signature_node {
+        Some((slevel, _, _)) => plevel.min(*slevel),
+        None => plevel,
     };
 
-    let result = if ctx.next_state_variables.contains(&lowest_level) {
+    let result = if ctx.next_state_levels.contains(&lowest_level) {
         // Match paths on the level s'_i, for irrelevant variables we take both paths.
-        let (s_high, s_low) = match manager.get_node(signature) {
-            Node::Inner(node) if node.level() == lowest_level => collect_children(node),
-            _ => (signature, signature),
+        let (s_high, s_low) = match signature_node {
+            Some((level, high, low)) if level == lowest_level => (high, low),
+            _ => (signature.clone(), signature.clone()),
         };
-        let (p_high, p_low) = match manager.get_node(partition) {
-            Node::Inner(node) if node.level() == lowest_level => collect_children(node),
-            _ => (partition, partition),
+        let (p_high, p_low) = if plevel == lowest_level {
+            (p_high, p_low)
+        } else {
+            (partition.clone(), partition.clone())
         };
 
-        let low = refine_edge(ctx, s_low, p_low)?;
-        let high = refine_edge(ctx, s_high, p_high)?;
+        let low = refine_rec(ctx, &s_low, &p_low)?;
+        let high = refine_rec(ctx, &s_high, &p_high)?;
 
         // 7. result := BDDnode(topVar, high, low)
-        Ok(reduce(manager, lowest_level, high, low)?)
+        ops.make_node_at(lowest_level, &high, &low)?
     } else {
         // Leaf: \sigma encodes the (action, target block) signature and P encodes the old block id.
-        // Reuse the old id for the first signature that claims it (returning the partition edge
+        // Reuse the old id for the first signature that claims it (returning the partition
         // unchanged); any further signatures sharing that old block are splits and get a fresh id
         // from the persistent counter. The outer BDD memo above keys by (sig, partition) so
         // repeated (sig, partition) pairs reuse this assignment without re-decoding.
-        let block_index = decode_block(manager, partition);
+        let block_index = decode_block(ops, partition);
         if ctx.claimed_blocks.insert(block_index) {
             trace!("Reusing old block {block_index}");
-            Ok(manager.clone_edge(partition))
+            partition.clone()
         } else {
             let new_block_index = *ctx.next_fresh_id;
             *ctx.next_fresh_id += 1;
             trace!("Allocating fresh block {new_block_index} (split from {block_index})");
-            Ok(encode_block(manager, ctx.block_variables_bdds, new_block_index)?)
+            encode_block(ops, ctx.block_variables_bdds, new_block_index)?
         }
-    }?;
+    };
 
-    ctx.cache.insert(
-        (
-            BDDFunction::from_edge(manager, manager.clone_edge(signature)),
-            BDDFunction::from_edge(manager, manager.clone_edge(partition)),
-        ),
-        BDDFunction::from_edge(manager, manager.clone_edge(result.borrowed())),
-    );
-
+    ctx.cache.insert(key, result.clone());
     Ok(result)
 }
 
@@ -617,78 +561,57 @@ fn refine_edge<'id>(
 ///
 /// Assumes that the domain variables all occur strictly before the range
 /// variables.
-fn check_partition_function(
-    manager_ref: &BDDManagerRef,
-    bdd: &BDDFunction,
-    domain: &[VarNo],
-) -> Result<bool, MercError> {
-    manager_ref.with_manager_shared(|manager| {
-        let mut cache = FxHashMap::default();
-
-        check_partition_function_edge(manager, &mut cache, bdd.as_edge(manager), domain)
+fn check_partition_function<B: BddBackend>(manager_ref: &B, bdd: &B::Bdd, domain: &[VarNo]) -> bool {
+    manager_ref.with_bdd_ops(|ops| {
+        let mut domain: Vec<LevelNo> = domain.iter().map(|var| ops.var_to_level(*var)).collect();
+        domain.sort_unstable();
+        check_partition_function_rec(ops, &mut FxHashMap::default(), bdd, &domain)
     })
 }
 
-/// The recursive implementation of [check_partition_function] on edges.
-fn check_partition_function_edge<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    cache: &mut FxHashMap<BDDFunction, bool>,
-    bdd: Ref<EdgeOfFunc<'id, BDDFunction>>,
-    domain: &[VarNo],
-) -> Result<bool, MercError> {
-    if let Some(result) = cache.get(&BDDFunction::from_edge(manager, manager.clone_edge(bdd))) {
-        return Ok(*result);
+/// The recursive implementation of [check_partition_function], where `domain` holds the levels of the domain
+/// variables, sorted ascendingly.
+fn check_partition_function_rec<O: BddOps + ?Sized>(
+    ops: &O,
+    cache: &mut FxHashMap<O::Bdd, bool>,
+    bdd: &O::Bdd,
+    domain: &[LevelNo],
+) -> bool {
+    if let Some(result) = cache.get(bdd) {
+        return *result;
     }
 
-    let bdd_level = match manager.get_node(bdd) {
-        Node::Terminal(_terminal) => {
-            return Ok(true);
-        }
-        Node::Inner(node) => node.level(),
+    let Some((bdd_level, high, low)) = ops.cofactors(bdd) else {
+        return true;
     };
 
-    let result = if let Some(domain_var) = domain.first() {
-        if bdd_level > *domain_var {
+    let result = if let Some(domain_level) = domain.first() {
+        if bdd_level > *domain_level {
             // Skipped levels, so catch up in the domain.
-            check_partition_function_edge(manager, cache, bdd, &domain[1..])
-        } else if bdd_level == *domain_var {
-            let (high, low) = collect_children(manager.get_node(bdd).unwrap_inner());
-
-            let high_result = check_partition_function_edge(manager, cache, high, &domain[1..])?;
-            let low_result = check_partition_function_edge(manager, cache, low, &domain[1..])?;
-            Ok(high_result && low_result)
+            check_partition_function_rec(ops, cache, bdd, &domain[1..])
+        } else if bdd_level == *domain_level {
+            check_partition_function_rec(ops, cache, &high, &domain[1..])
+                && check_partition_function_rec(ops, cache, &low, &domain[1..])
         } else {
             // There are variables in the range that are not in the domain, so this cannot be a function from domain to range.
-            return Ok(false);
+            return false;
         }
     } else {
         // The domain was completely visited, so now we check whether there is
         // exactly one assignment to the range variables.
-        is_bdd_cube_edge(manager, bdd)
-    }?;
+        is_bdd_cube(ops, bdd)
+    };
 
-    cache.insert(BDDFunction::from_edge(manager, manager.clone_edge(bdd)), result);
-    Ok(result)
+    cache.insert(bdd.clone(), result);
+    result
 }
 
 /// Checks if the given BDD is a cube, i.e., it represents a single bitvector over the given variables.
-fn is_bdd_cube_edge<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    bdd: Ref<EdgeOfFunc<'id, BDDFunction>>,
-) -> Result<bool, MercError> {
-    match manager.get_node(bdd) {
-        Node::Terminal(terminal) => match terminal {
-            BDDTerminal::True => Ok(true),
-            BDDTerminal::False => Ok(false),
-        },
-        Node::Inner(node) => {
-            let (high, low) = collect_children(node);
-
-            let high_is_cube = is_bdd_cube_edge(manager, high)?;
-            let low_is_cube = is_bdd_cube_edge(manager, low)?;
-
-            Ok(high_is_cube ^ low_is_cube) // Exactly one of them should be a cube.
-        }
+fn is_bdd_cube<O: BddOps + ?Sized>(ops: &O, bdd: &O::Bdd) -> bool {
+    match ops.cofactors(bdd) {
+        None => ops.is_true(bdd),
+        // Exactly one of them should be a cube.
+        Some((_, high, low)) => is_bdd_cube(ops, &high) ^ is_bdd_cube(ops, &low),
     }
 }
 
@@ -698,74 +621,33 @@ fn is_bdd_cube_edge<'id>(
 /// # Details
 ///
 /// The resulting transition can then be used without considering the support
-/// explicitly.
-pub(crate) fn extend_relation(
-    manager_ref: &BDDManagerRef,
-    relation: &BDDFunction,
+/// explicitly. The equalities are built with Boolean operations, so this is
+/// independent of the variable order.
+pub(crate) fn extend_relation<O: BddOps + ?Sized>(
+    ops: &O,
+    relation: &O::Bdd,
     state_variables: &[VarNo],
     next_state_variables: &[VarNo],
     write_variables: &[VarNo],
-) -> Result<BDDFunction, OutOfMemory> {
-    manager_ref.with_manager_shared(|manager| {
-        Ok(BDDFunction::from_edge(
-            manager,
-            extend_relation_edge(
-                manager,
-                relation.as_edge(manager),
-                state_variables,
-                next_state_variables,
-                write_variables,
-            )?,
-        ))
-    })
-}
-
-/// Extends a transition relation to the full domain by adding x = x' for every
-/// state variable that is not written by the transition group.
-fn extend_relation_edge<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    relation: Ref<EdgeOfFunc<'id, BDDFunction>>,
-    state_variables: &[VarNo],
-    next_state_variables: &[VarNo],
-    write_variables: &[VarNo],
-) -> Result<OwnEdgeOfFunc<'id, BDDFunction>, OutOfMemory> {
+) -> Result<O::Bdd, MercError> {
     debug_assert_eq!(
         state_variables.len(),
         next_state_variables.len(),
         "state and next-state domains should have matching arity"
     );
 
-    // Build a single BDD encoding x = x' for all non-written variables.
-    let mut eq = EdgeDropGuard::new(manager, BDDFunction::t_edge(manager));
-    let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
-
+    // Build a single BDD encoding x = x' for all non-written variables, bottom up.
+    let mut eq = ops.t();
     for (state_var, next_state_var) in state_variables.iter().zip(next_state_variables.iter()).rev() {
         if write_variables.contains(next_state_var) {
             continue;
         }
 
-        let low = EdgeDropGuard::new(
-            manager,
-            reduce(
-                manager,
-                *next_state_var,
-                manager.clone_edge(eq.borrowed()),
-                manager.clone_edge(f_edge.borrowed()),
-            )?,
-        );
-        let high = EdgeDropGuard::new(
-            manager,
-            reduce(
-                manager,
-                *next_state_var,
-                manager.clone_edge(f_edge.borrowed()),
-                manager.clone_edge(eq.borrowed()),
-            )?,
-        );
-        eq = EdgeDropGuard::new(manager, reduce(manager, *state_var, low.into_edge(), high.into_edge())?);
+        let equal = ops.equiv(&ops.var(*state_var)?, &ops.var(*next_state_var)?)?;
+        eq = ops.and(&equal, &eq)?;
     }
 
-    BDDFunction::and_edge(manager, relation, eq.borrowed())
+    ops.and(relation, &eq)
 }
 
 /// Encodes the given block number into a BDD using the given variables as bits.
@@ -777,37 +659,27 @@ fn extend_relation_edge<'id>(
 /// (potentially) that the block numbers are often small numbers, so the most
 /// significant bits are more likely to be 0 and these will collapse to singular
 /// nodes at the bottom layers.
-fn encode_block<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    variables: &[BDDFunction],
-    block_no: u64,
-) -> Result<OwnEdgeOfFunc<'id, BDDFunction>, OutOfMemory> {
+fn encode_block<O: BddOps + ?Sized>(ops: &O, variables: &[O::Bdd], block_no: u64) -> Result<O::Bdd, MercError> {
     debug_assert!(
         variables.len() >= required_bits_64(block_no) as usize,
         "Not enough variables to encode block number {}",
         block_no
     );
 
-    let mut result = EdgeDropGuard::new(manager, BDDFunction::t_edge(manager));
-    let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
+    let mut result = ops.t();
+    let f = ops.f();
 
     for (i, var) in variables.iter().enumerate() {
-        if block_no & (1 << i) != 0 {
+        result = if block_no & (1 << i) != 0 {
             // bit is 1
-            result = EdgeDropGuard::new(
-                manager,
-                BDDFunction::ite_edge(manager, var.as_edge(manager), result.borrowed(), f_edge.borrowed())?,
-            );
+            ops.ite(var, &result, &f)?
         } else {
             // bit is 0
-            result = EdgeDropGuard::new(
-                manager,
-                BDDFunction::ite_edge(manager, var.as_edge(manager), f_edge.borrowed(), result.borrowed())?,
-            );
-        }
+            ops.ite(var, &f, &result)?
+        };
     }
 
-    Ok(result.into_edge())
+    Ok(result)
 }
 
 /// Decodes the given block number from a BDD using the given variables as bits.
@@ -815,24 +687,19 @@ fn encode_block<'id>(
 /// # Details
 ///
 /// Should be the inverse of [encode_block].
-fn decode_block<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    block: Ref<EdgeOfFunc<'id, BDDFunction>>,
-) -> u64 {
+fn decode_block<O: BddOps + ?Sized>(ops: &O, block: &O::Bdd) -> u64 {
     let mut result = 0u64;
     let mut mask = 1u64;
-    let mut block = block;
+    let mut block = block.clone();
 
-    let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
-    debug_assert!(block != f_edge.borrowed(), "decode_block called on the false terminal");
-    while let Node::Inner(node) = manager.get_node(block) {
-        let (b_high, b_low) = collect_children(node);
+    debug_assert!(!ops.is_false(&block), "decode_block called on the false terminal");
+    while let Some((_, b_high, b_low)) = ops.cofactors(&block) {
         // For a cube exactly one child is false; the other branch encodes the bit.
-        if b_low != f_edge.borrowed() {
-            debug_assert!(b_high == f_edge.borrowed(), "decode_block input is not a cube");
+        if !ops.is_false(&b_low) {
+            debug_assert!(ops.is_false(&b_high), "decode_block input is not a cube");
             block = b_low;
         } else {
-            debug_assert!(b_high != f_edge.borrowed(), "decode_block input is not a cube");
+            debug_assert!(!ops.is_false(&b_high), "decode_block input is not a cube");
             result |= mask;
             block = b_high;
         }
@@ -844,8 +711,9 @@ fn decode_block<'id>(
 
 /// Display helper that prints all vectors represented by the given signature BDD as numbers, by decoding
 /// the BDD layers as `bits`, see [crate::ldd_to_bdd].
-pub struct SignatureDisplay<'a> {
-    signature: &'a BDDFunction,
+pub struct SignatureDisplay<'a, O: BddOps + ?Sized = OxiddBddBackend> {
+    ops: &'a O,
+    signature: &'a O::Bdd,
 
     /// The number of bits per state variable, the action bits and block bits.
     num_of_bits: &'a [u32],
@@ -856,16 +724,18 @@ pub struct SignatureDisplay<'a> {
     variables: &'a [VarNo],
 }
 
-impl<'a> SignatureDisplay<'a> {
+impl<'a, O: BddOps + ?Sized> SignatureDisplay<'a, O> {
     /// Creates a new partition display helper.
     fn new(
-        signature: &'a BDDFunction,
+        ops: &'a O,
+        signature: &'a O::Bdd,
         variables: &'a [VarNo],
         num_of_bits: &'a [u32],
         action_bits: u32,
         block_bits: u32,
     ) -> Self {
         Self {
+            ops,
             signature,
             num_of_bits,
             action_bits,
@@ -877,8 +747,9 @@ impl<'a> SignatureDisplay<'a> {
 
 /// Display helper that prints all vectors represented by the given signature BDD as numbers, by decoding
 /// the BDD layers as `bits`, see [crate::ldd_to_bdd].
-pub struct PartitionDisplay<'a> {
-    signature: &'a BDDFunction,
+pub struct PartitionDisplay<'a, O: BddOps + ?Sized = OxiddBddBackend> {
+    ops: &'a O,
+    signature: &'a O::Bdd,
 
     /// The number of bits per state variable and block bits.
     num_of_bits: &'a [u32],
@@ -888,10 +759,17 @@ pub struct PartitionDisplay<'a> {
     variables: &'a Vec<VarNo>,
 }
 
-impl<'a> PartitionDisplay<'a> {
+impl<'a, O: BddOps + ?Sized> PartitionDisplay<'a, O> {
     /// Creates a new partition display helper.
-    fn new(signature: &'a BDDFunction, variables: &'a Vec<VarNo>, num_of_bits: &'a [u32], block_bits: u32) -> Self {
+    fn new(
+        ops: &'a O,
+        signature: &'a O::Bdd,
+        variables: &'a Vec<VarNo>,
+        num_of_bits: &'a [u32],
+        block_bits: u32,
+    ) -> Self {
         Self {
+            ops,
             signature,
             num_of_bits,
             block_bits,
@@ -900,14 +778,14 @@ impl<'a> PartitionDisplay<'a> {
     }
 }
 
-impl fmt::Display for PartitionDisplay<'_> {
+impl<O: BddOps + ?Sized> fmt::Display for PartitionDisplay<'_, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Total number of bits for the state variables.
         let total_num_of_bits: u32 = self.num_of_bits.iter().sum();
 
         // We ignore the output cube, so just pass no variables.
         let mut first = true;
-        for cube in CubeIterAll::with_variables(self.signature, self.variables) {
+        for cube in CubeIterAll::with_variables(self.ops, self.signature, self.variables) {
             let cube = cube.map_err(|_| fmt::Error)?;
 
             debug_assert_eq!(
@@ -940,14 +818,14 @@ impl fmt::Display for PartitionDisplay<'_> {
     }
 }
 
-impl fmt::Display for SignatureDisplay<'_> {
+impl<O: BddOps + ?Sized> fmt::Display for SignatureDisplay<'_, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Total number of bits for the state variables.
         let total_num_of_bits: u32 = self.num_of_bits.iter().sum();
 
         // We ignore the output cube, so just pass no variables.
         let mut first = true;
-        for cube in CubeIterAll::with_variables(self.signature, self.variables) {
+        for cube in CubeIterAll::with_variables(self.ops, self.signature, self.variables) {
             let cube = cube.map_err(|_| fmt::Error)?;
 
             debug_assert_eq!(
@@ -997,15 +875,6 @@ fn to_block_index(bits: &[OptBool]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Range;
-
-    use oxidd::BooleanFunction;
-    use oxidd::Function;
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-    use oxidd::VarNo;
-    use oxidd::bdd::BDDFunction;
-    use oxidd::error::DuplicateVarName;
     use rand::RngExt;
 
     use merc_lts::LTS;
@@ -1018,12 +887,11 @@ mod tests {
 
     use super::decode_block;
     use super::encode_block;
-    use super::is_bdd_cube_edge;
-    use crate::BDD_CACHE_CAPACITY;
-    use crate::BDD_NODE_CAPACITY;
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
+    use super::is_bdd_cube;
+    use crate::BddBackend;
+    use crate::LddBackend;
     use crate::SymbolicLtsBdd;
+    use crate::compute_vars_bdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
     use crate::quotient_symbolic;
@@ -1032,59 +900,56 @@ mod tests {
     use crate::read_symbolic_lts;
     use crate::required_bits_64;
     use crate::sigref_symbolic;
+    use crate::test_backends::bdd_backend_tests;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_encode_blocks() {
+    bdd_backend_tests!(
+        test_random_encode_blocks => check_random_encode_blocks,
+        test_random_sigref_split_signature => check_random_sigref_split_signature,
+        test_szymanski_symbolic_refinement => check_szymanski_symbolic_refinement,
+        test_symbolic_signature_refinement_abp => check_symbolic_signature_refinement_abp,
+        test_random_is_cube => check_random_is_cube,
+        test_random_sigref => check_random_sigref,
+    );
+
+    /// Returns a backend with `count` variables, and their functions.
+    fn with_vars<B: BddBackend>(new_backend: fn() -> B, count: u32) -> (B, Vec<B::Bdd>) {
+        let backend = new_backend();
+        let vars: Vec<_> = backend
+            .add_vars((0..count).map(|i| format!("b_{i}")).collect())
+            .unwrap()
+            .collect();
+        let functions = compute_vars_bdd(&backend, &vars).unwrap().0;
+        (backend, functions)
+    }
+
+    fn check_random_encode_blocks<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-
             let block_number: u64 = rng.random();
+            let (backend, block_variables_bdds) = with_vars(new_backend, required_bits_64(block_number));
 
-            let num_of_bits = required_bits_64(block_number);
-            let block_variable_names = (0..num_of_bits).map(|i| format!("b_{}", i)).collect::<Vec<String>>();
+            let encoded = encode_block(&backend, &block_variables_bdds, block_number).unwrap();
+            let decoded = decode_block(&backend, &encoded);
 
-            // Create variables in the BDD manager
-            let block_variables = manager_ref
-                .with_manager_exclusive(|manager| -> Result<Range<VarNo>, DuplicateVarName> {
-                    manager.add_named_vars(block_variable_names)
-                })
-                .unwrap();
-
-            manager_ref.with_manager_shared(|manager| {
-                let block_variables_bdds = block_variables
-                    .map(|var_no| BDDFunction::var(manager, var_no))
-                    .collect::<Result<Vec<BDDFunction>, oxidd::util::OutOfMemory>>()
-                    .unwrap();
-
-                let encoded = encode_block(manager, &block_variables_bdds, block_number).unwrap();
-                let decoded = decode_block(manager, encoded.borrowed());
-
-                assert_eq!(
-                    block_number, decoded,
-                    "Decoding the block number did not yield the original"
-                );
-            });
+            assert_eq!(
+                block_number, decoded,
+                "Decoding the block number did not yield the original"
+            );
         })
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_sigref_split_signature() {
+    fn check_random_sigref_split_signature<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+            let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
 
-            let lts = random_symbolic_lts(rng, &ldd_manager, 10, 5).unwrap();
-
-            let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &lts).unwrap();
+            let bdd_manager = new_backend();
+            let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
             let (_, _, expected_num_blocks) =
                 sigref_symbolic(&bdd_manager, &lts_bdd, &Timing::new(), false, false, false, false).unwrap();
 
             // Create a separate manager since sigref_symbolic creates new block variables.
-            let bdd_manager_split = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let lts_bdd_split = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager_split, &lts).unwrap();
+            let bdd_manager_split = new_backend();
+            let lts_bdd_split = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager_split, &lts).unwrap();
             let (_, _, split_num_blocks) = sigref_symbolic(
                 &bdd_manager_split,
                 &lts_bdd_split,
@@ -1103,18 +968,15 @@ mod tests {
         });
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_szymanski_symbolic_refinement() {
-        let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-        let lts_bdd = read_symbolic_lts(
-            &ldd_manager,
+    fn check_szymanski_symbolic_refinement<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+        let lts = read_symbolic_lts(
+            ldd_manager,
             include_bytes!("../../../../../examples/lts/Szymanski_3-bit_lin_wait_alt.sym") as &[u8],
         )
         .unwrap();
 
-        let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-        let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &lts_bdd).unwrap();
+        let bdd_manager = new_backend();
+        let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
         let (_, _, num_of_blocks) =
             sigref_symbolic(&bdd_manager, &lts_bdd, &Timing::new(), false, false, false, false).unwrap();
@@ -1124,66 +986,43 @@ mod tests {
         );
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_symbolic_signature_refinement_abp() {
-        let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+    fn check_symbolic_signature_refinement_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         let lts = read_symbolic_lts(
-            &ldd_manager,
+            ldd_manager,
             include_bytes!("../../../../../examples/lts/abp.sym") as &[u8],
         )
         .unwrap();
 
-        let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-        let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &lts).unwrap();
+        let bdd_manager = new_backend();
+        let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
         let (_, _, num_of_blocks) =
             sigref_symbolic(&bdd_manager, &lts_bdd, &Timing::new(), false, false, false, false).unwrap();
         assert_eq!(num_of_blocks, 68, "The ABP examples has 68 bisimulation blocks");
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_is_cube() {
+    fn check_random_is_cube<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let ldd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let (backend, bdd_vars) = with_vars(new_backend, 8);
 
-            // Create variables in the BDD manager
-            let vars: Vec<VarNo> =
-                ldd_manager.with_manager_exclusive(|manager| manager.add_vars(8).collect::<Vec<VarNo>>());
+            let bdd = random_bdd(&backend, rng, &bdd_vars, 1).unwrap();
 
-            let bdd_vars = ldd_manager
-                .with_manager_exclusive(|manager| {
-                    vars.iter()
-                        .map(|v| BDDFunction::var(manager, *v))
-                        .collect::<Result<Vec<BDDFunction>, _>>()
-                })
-                .unwrap();
-
-            let bdd = random_bdd(&ldd_manager, rng, &bdd_vars, 1).unwrap();
-
-            ldd_manager.with_manager_shared(|manager| {
-                assert!(
-                    !bdd.satisfiable() || is_bdd_cube_edge(manager, bdd.as_edge(manager)).unwrap(),
-                    "The bdd was created as a cube, so it should be a cube"
-                );
-            })
+            assert!(
+                backend.is_false(&bdd) || is_bdd_cube(&backend, &bdd),
+                "The bdd was created as a cube, so it should be a cube"
+            );
         })
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_sigref() {
+    fn check_random_sigref<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+            let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
 
-            let lts = random_symbolic_lts(rng, &ldd_manager, 10, 5).unwrap();
-
-            let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &lts).unwrap();
+            let bdd_manager = new_backend();
+            let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
-            let explicit_lts = convert_symbolic_lts(&ldd_manager, &mut builder, &lts).unwrap();
+            let explicit_lts = convert_symbolic_lts(ldd_manager, &mut builder, &lts).unwrap();
             let explicit_lts_reduced =
                 reduce_lts(explicit_lts.clone(), Equivalence::StrongBisim, false, &Timing::new());
 

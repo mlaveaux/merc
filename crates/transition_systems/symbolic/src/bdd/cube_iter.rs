@@ -1,25 +1,24 @@
-use std::marker::PhantomData;
-
 use oxidd::BooleanFunction;
 use oxidd::Function;
-use oxidd::ManagerRef;
 use oxidd::VarNo;
 use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 use oxidd::util::AllocResult;
 use oxidd::util::OptBool;
-use oxidd::util::OutOfMemory;
 use oxidd::util::Ref;
 use oxidd_core::function::EdgeOfFunc;
 use oxidd_core::function::OwnEdgeOfFunc;
 
+use merc_utilities::MercError;
+
+use crate::BddOps;
+use crate::OxiddBddBackend;
+
 /// Returns the boolean set difference of two BDD functions: lhs \ rhs.
-/// Implemented as lhs AND (NOT rhs).
-pub fn minus(lhs: &BDDFunction, rhs: &BDDFunction) -> AllocResult<BDDFunction> {
-    rhs.imp_strict(lhs)
+pub fn minus<O: BddOps + ?Sized>(ops: &O, lhs: &O::Bdd, rhs: &O::Bdd) -> Result<O::Bdd, MercError> {
+    ops.diff(lhs, rhs)
 }
 
-/// Variant of [minus] that works on edges.
+/// Variant of [minus] that works on the edges of OxiDD.
 pub fn minus_edge<'id>(
     manager: &<BDDFunction as Function>::Manager<'id>,
     lhs: Ref<'_, EdgeOfFunc<'id, BDDFunction>>,
@@ -32,42 +31,41 @@ pub fn minus_edge<'id>(
 ///
 /// The returned cubes contain don't care values (OptBool::None) for variables
 /// that can be either true or false without affecting the satisfaction of the
-/// BDD.
+/// BDD. They are indexed by variable, over all variables of the backend.
 ///
-/// Returns Result to handle out of memory errors.
-pub struct CubeIter<'a> {
-    /// The BDD to iterate over.
-    bdd: BDDFunction,
+/// The iterator owns its operations `ops`; pass a reference to borrow them.
+pub struct CubeIter<O: BddOps = OxiddBddBackend> {
+    ops: O,
 
-    _marker: PhantomData<&'a ()>,
+    /// The part of the BDD that has not been returned yet.
+    bdd: O::Bdd,
+
+    /// All variables of the backend.
+    variables: Vec<VarNo>,
 }
 
-impl<'a> CubeIter<'a> {
+impl<O: BddOps> CubeIter<O> {
     /// Creates a new cube iterator for the given BDD.
-    pub fn new(bdd: &'a BDDFunction) -> Self {
+    pub fn new(ops: O, bdd: &O::Bdd) -> Self {
         Self {
+            variables: (0..ops.num_vars()).collect(),
             bdd: bdd.clone(),
-            _marker: PhantomData,
+            ops,
         }
     }
 }
 
-impl Iterator for CubeIter<'_> {
-    type Item = Result<(Vec<OptBool>, BDDFunction), OutOfMemory>;
+impl<O: BddOps> Iterator for CubeIter<O> {
+    type Item = Result<(Vec<OptBool>, O::Bdd), MercError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // We need to turn Err into Some(Err) to satisfy the Iterator trait.
-        let cube = match self.bdd.pick_cube_dd(|_, _, _| true) {
-            Ok(cube) => cube,
-            Err(e) => return Some(Err(e)),
-        };
-
-        self.bdd = match minus(&self.bdd, &cube) {
-            Ok(bdd) => bdd,
-            Err(e) => return Some(Err(e)),
-        };
-
-        cube.pick_cube(|_, _, _| true).map(|bits| Ok((bits, cube)))
+        let bits = self.ops.pick_cube(&self.bdd)?;
+        let result = (|| {
+            let cube = self.ops.cube(&self.variables, &bits)?;
+            self.bdd = self.ops.diff(&self.bdd, &cube)?;
+            Ok((bits, cube))
+        })();
+        Some(result)
     }
 }
 
@@ -85,9 +83,9 @@ impl Iterator for CubeIter<'_> {
 /// cubes returned if the original cube has relevant outside of the projected
 /// variables. This can be avoided by first restricting the input BDD to only
 /// the desired `variable_indices`.
-pub struct CubeIterAll<'a> {
+pub struct CubeIterAll<'a, O: BddOps = OxiddBddBackend> {
     /// Iterator over the cubes with don't cares.
-    iter: CubeIter<'a>,
+    iter: CubeIter<O>,
 
     /// The current cube returned from CubeIter.
     cube: Option<Vec<OptBool>>,
@@ -99,11 +97,11 @@ pub struct CubeIterAll<'a> {
     variable_indices: Option<&'a [VarNo]>,
 }
 
-impl<'a> CubeIterAll<'a> {
+impl<'a, O: BddOps> CubeIterAll<'a, O> {
     /// Creates a new cube iterator that defers initialization to the first `next` call.
-    pub fn new(bdd: &'a BDDFunction) -> Self {
+    pub fn new(ops: O, bdd: &O::Bdd) -> Self {
         Self {
-            iter: CubeIter::new(bdd),
+            iter: CubeIter::new(ops, bdd),
             cube: None,
             current_cube: Vec::new(),
             variable_indices: None,
@@ -111,9 +109,9 @@ impl<'a> CubeIterAll<'a> {
     }
 
     /// Creates a new cube iterator that returns assignments only for the given variable indices.
-    pub fn with_variables(bdd: &'a BDDFunction, variable_indices: &'a [VarNo]) -> Self {
+    pub fn with_variables(ops: O, bdd: &O::Bdd, variable_indices: &'a [VarNo]) -> Self {
         Self {
-            iter: CubeIter::new(bdd),
+            iter: CubeIter::new(ops, bdd),
             cube: None,
             current_cube: Vec::new(),
             variable_indices: Some(variable_indices),
@@ -144,8 +142,8 @@ impl<'a> CubeIterAll<'a> {
     }
 }
 
-impl Iterator for CubeIterAll<'_> {
-    type Item = Result<Vec<OptBool>, OutOfMemory>;
+impl<O: BddOps> Iterator for CubeIterAll<'_, O> {
+    type Item = Result<Vec<OptBool>, MercError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         // Lazy initialization on first call.
@@ -181,32 +179,27 @@ impl Iterator for CubeIterAll<'_> {
     }
 }
 
-/// Constructs a BDD representing the given vector of (optional) bits.
-pub fn bits_to_bdd(
-    manager_ref: &BDDManagerRef,
-    variables: &[BDDFunction],
-    cube: &[OptBool],
-) -> AllocResult<BDDFunction> {
-    manager_ref.with_manager_shared(|manager| {
-        let mut result = BDDFunction::t(manager);
+/// Constructs a BDD representing the given vector of (optional) bits, where `variables[i]` is the function of
+/// the variable that `cube[i]` assigns.
+pub fn bits_to_bdd<O: BddOps + ?Sized>(ops: &O, variables: &[O::Bdd], cube: &[OptBool]) -> Result<O::Bdd, MercError> {
+    let mut result = ops.t();
 
-        for (var, value) in variables.iter().zip(cube.iter()) {
-            match value {
-                OptBool::True => {
-                    result = result.and(var)?;
-                }
-                OptBool::False => {
-                    let not_var = var.not()?;
-                    result = result.and(&not_var)?;
-                }
-                OptBool::None => {
-                    // Don't care, skip
-                }
+    for (var, value) in variables.iter().zip(cube.iter()) {
+        match value {
+            OptBool::True => {
+                result = ops.and(&result, var)?;
+            }
+            OptBool::False => {
+                let not_var = ops.not(var)?;
+                result = ops.and(&result, &not_var)?;
+            }
+            OptBool::None => {
+                // Don't care, skip
             }
         }
+    }
 
-        Ok(result)
-    })
+    Ok(result)
 }
 
 /// Perform the binary increment, returns false if overflow occurs.
@@ -253,44 +246,45 @@ mod tests {
 
     use itertools::Itertools;
 
-    use merc_utilities::MercError;
     use merc_utilities::random_test;
-    use oxidd::BooleanFunction;
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-    use oxidd::bdd::BDDFunction;
     use oxidd::util::OptBool;
 
-    use crate::BDD_CACHE_CAPACITY;
-    use crate::BDD_NODE_CAPACITY;
+    use crate::BddBackend;
     use crate::CubeIter;
     use crate::CubeIterAll;
     use crate::FormatConfig;
+    use crate::LddBackend;
     use crate::bdd_from_iter;
     use crate::random_bitvectors;
+    use crate::test_backends::bdd_backend_tests;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_cube_iter_all() {
+    bdd_backend_tests!(
+        test_random_cube_iter_all => check_random_cube_iter_all,
+        test_random_cube_iter => check_random_cube_iter,
+    );
+
+    /// Returns a backend with five variables, and their functions.
+    fn with_vars<B: BddBackend>(new_backend: fn() -> B) -> (B, Vec<B::Bdd>) {
+        let backend = new_backend();
+        let variables = backend
+            .add_vars((0..5).map(|i| format!("x{i}")).collect())
+            .unwrap()
+            .map(|var| backend.var(var).unwrap())
+            .collect();
+        (backend, variables)
+    }
+
+    fn check_random_cube_iter_all<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let (backend, variables) = with_vars(new_backend);
             let set = random_bitvectors(rng, 5, 20);
             println!("Set: {:?}", set.iter().format_with(", ", |v, f| f(&FormatConfig(v))));
 
-            let variables = manager_ref
-                .with_manager_exclusive(|manager| -> Result<Vec<BDDFunction>, MercError> {
-                    Ok(manager
-                        .add_vars(5)
-                        .map(|i| BDDFunction::var(manager, i))
-                        .collect::<Result<Vec<BDDFunction>, _>>()?)
-                })
-                .expect("Failed to create variables");
-
-            let bdd = bdd_from_iter(&manager_ref, &variables, set.iter()).unwrap();
+            let bdd = bdd_from_iter(&backend, &variables, set.iter()).unwrap();
 
             // Check that the cube iterator yields all the expected cubes
             let mut seen = HashSet::new();
-            for bits in CubeIterAll::new(&bdd) {
+            for bits in CubeIterAll::new(&backend, &bdd) {
                 let bits = bits.expect("Failed to iterate cubes");
 
                 println!("Cube: {}", FormatConfig(&bits));
@@ -303,7 +297,7 @@ mod tests {
                 );
             }
 
-            let cubes: Vec<Vec<OptBool>> = CubeIterAll::new(&bdd)
+            let cubes: Vec<Vec<OptBool>> = CubeIterAll::new(&backend, &bdd)
                 .collect::<Result<Vec<_>, _>>()
                 .expect("Failed to iterate cubes");
             for cube in &set {
@@ -313,37 +307,29 @@ mod tests {
         })
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_cube_iter() {
+    fn check_random_cube_iter<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let (backend, variables) = with_vars(new_backend);
             let set = random_bitvectors(rng, 5, 20);
             println!("Set: {:?}", set.iter().format_with(", ", |v, f| f(&FormatConfig(v))));
 
-            let variables = manager_ref
-                .with_manager_exclusive(|manager| -> Result<Vec<BDDFunction>, MercError> {
-                    Ok(manager
-                        .add_vars(5)
-                        .map(|i| BDDFunction::var(manager, i))
-                        .collect::<Result<Vec<BDDFunction>, _>>()?)
-                })
-                .expect("Failed to create variables");
+            let bdd = bdd_from_iter(&backend, &variables, set.iter()).unwrap();
 
-            let bdd = bdd_from_iter(&manager_ref, &variables, set.iter()).unwrap();
-
-            // Check that it does not yield duplicates.
+            // Check that it does not yield duplicates, and that the cubes cover the function.
             let mut seen = HashSet::new();
-            for cube in CubeIter::new(&bdd) {
-                let (cube, _) = cube.expect("Failed to iterate cubes");
-                println!("Cube: {}", FormatConfig(&cube));
+            let mut covered = backend.f();
+            for cube in CubeIter::new(&backend, &bdd) {
+                let (bits, cube) = cube.expect("Failed to iterate cubes");
+                println!("Cube: {}", FormatConfig(&bits));
 
                 assert!(
-                    seen.insert(cube.clone()),
+                    seen.insert(bits.clone()),
                     "Duplicate cube found: {}",
-                    FormatConfig(&cube)
+                    FormatConfig(&bits)
                 );
+                covered = backend.or(&covered, &cube).unwrap();
             }
+            assert!(covered == bdd, "The cubes do not cover the function");
         })
     }
 }

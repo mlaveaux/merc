@@ -45,7 +45,7 @@ pub fn make_vpg_total(
         }
 
         // Missing configurations are those in the universe not covered by any outgoing edge.
-        let missing = minus(&universe, &all_outgoing)?;
+        let missing = minus(manager_ref, &universe, &all_outgoing)?;
         if missing.satisfiable() {
             if vpg.owner(vertex) == Player::Odd {
                 // Odd player deadlock: add edge to true node for the remaining configurations.

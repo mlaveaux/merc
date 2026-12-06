@@ -6,20 +6,16 @@ use log::info;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_lts::TransitionLabel;
-use oxidd::BooleanFunction;
-use oxidd::Manager;
-use oxidd::ManagerRef;
 use oxidd::VarNo;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
-use oxidd::error::DuplicateVarName;
-use oxidd::util::OutOfMemory;
 
 use merc_data::DataExpression;
 use merc_utilities::MercError;
 
+use crate::BddBackend;
+use crate::BddOps;
 use crate::LddBackend;
 use crate::LddOps;
+use crate::OxiddBddBackend;
 use crate::SummandGroup;
 use crate::SymbolicLTS;
 use crate::SymbolicLts;
@@ -33,15 +29,18 @@ use crate::required_bits;
 
 /// A symbolic LTS that uses BDDs for the symbolic representation, instead of
 /// LDDs as done in [crate::SymbolicLts].
-pub struct SymbolicLtsBdd<L: TransitionLabel> {
+///
+/// The BDDs belong to the backend `B` that the LTS was converted with, which every method that operates on them
+/// takes as an argument.
+pub struct SymbolicLtsBdd<L: TransitionLabel, B: BddBackend = OxiddBddBackend> {
     /// The BDD representing the set of states.
-    states: BDDFunction,
+    states: B::Bdd,
 
     /// The BDD representing the set of initial states.
-    initial_state: BDDFunction,
+    initial_state: B::Bdd,
 
     /// The transition groups representing the disjunctive transition relation.
-    transition_groups: Vec<SummandGroupBdd>,
+    transition_groups: Vec<SummandGroupBdd<B>>,
 
     /// The number of bits used for each state variable.
     state_variable_num_of_bits: Vec<Value>,
@@ -63,7 +62,7 @@ pub struct SymbolicLtsBdd<L: TransitionLabel> {
     parameter_values: Vec<Vec<DataExpression>>,
 }
 
-impl<L: TransitionLabel> SymbolicLtsBdd<L> {
+impl<L: TransitionLabel, B: BddBackend> SymbolicLtsBdd<L, B> {
     /// Converts a symbolic LTS using LDDs into a symbolic LTS using BDDs.
     ///
     /// # Details
@@ -74,11 +73,11 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     ///
     /// # Errors
     ///
-    /// Fails if `manager_bdd` already holds variables, since a BDD manager can only hold the
+    /// Fails if `manager_bdd` already holds variables, since a BDD backend can only hold the
     /// variables for a single symbolic LTS.
     pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L>>(
         manager: &LS::Backend,
-        manager_bdd: &BDDManagerRef,
+        manager_bdd: &B,
         lts: &LS,
     ) -> Result<Self, MercError> {
         info!("Converting symbolic LTS from LDD to BDD representation...");
@@ -151,17 +150,13 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
         }
 
         // A BDD manager can only hold the variables for a single symbolic LTS.
-        if manager_bdd.with_manager_shared(|manager| manager.num_vars()) != 0 {
+        if manager_bdd.num_vars() != 0 {
             return Err("BDD manager must not contain any variables yet".into());
         }
 
         // Create variables in the BDD manager
         let number_of_vars = vars.len();
-        let variables = manager_bdd
-            .with_manager_exclusive(|manager| -> Result<Range<VarNo>, DuplicateVarName> {
-                manager.add_named_vars(vars)
-            })
-            .map_err(|e| format!("Failed to create variables: {e}"))?;
+        let variables: Range<VarNo> = manager_bdd.add_vars(vars)?;
 
         assert!(variables.clone().is_sorted(), "Variables must be added in sorted order");
         assert!(
@@ -255,7 +250,7 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     }
 
     /// Constructs a new symbolic LTS with the given transition groups.
-    pub fn with_transition_groups(lts: &Self, transition_groups: Vec<SummandGroupBdd>) -> Self {
+    pub fn with_transition_groups(lts: &Self, transition_groups: Vec<SummandGroupBdd<B>>) -> Self {
         Self {
             states: lts.states.clone(),
             initial_state: lts.initial_state.clone(),
@@ -274,9 +269,9 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     /// (typically block-index variables produced by sigref).
     pub fn with_quotient_state(
         lts: &Self,
-        states: BDDFunction,
-        initial_state: BDDFunction,
-        transition_groups: Vec<SummandGroupBdd>,
+        states: B::Bdd,
+        initial_state: B::Bdd,
+        transition_groups: Vec<SummandGroupBdd<B>>,
         state_variable_indices: Vec<VarNo>,
         next_state_variables_indices: Vec<VarNo>,
         state_variable_num_of_bits: Vec<Value>,
@@ -295,12 +290,12 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     }
 
     /// Returns the BDD representing the set of states.
-    pub fn states(&self) -> &BDDFunction {
+    pub fn states(&self) -> &B::Bdd {
         &self.states
     }
 
     /// Returns the BDD representing the set of initial states.
-    pub fn initial_state(&self) -> &BDDFunction {
+    pub fn initial_state(&self) -> &B::Bdd {
         &self.initial_state
     }
 
@@ -320,7 +315,7 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     }
 
     /// Returns the transition groups representing the disjunctive transition relation.
-    pub fn transition_groups(&self) -> &[SummandGroupBdd] {
+    pub fn transition_groups(&self) -> &[SummandGroupBdd<B>] {
         &self.transition_groups
     }
 
@@ -345,11 +340,11 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     ///
     /// This is primarily intended for writing quotient results back to the
     /// mCRL2 `.sym` format through [crate::write_symbolic_lts].
-    pub fn to_symbolic_lts<B: LddBackend>(
+    pub fn to_symbolic_lts<LB: LddBackend>(
         &self,
-        ldd_manager: &B,
-        bdd_manager: &BDDManagerRef,
-    ) -> Result<SymbolicLts<L, B>, MercError> {
+        ldd_manager: &LB,
+        bdd_manager: &B,
+    ) -> Result<SymbolicLts<L, LB>, MercError> {
         let state_bits: Vec<Value> = self.state_variable_num_of_bits.clone();
         let state_groups =
             split_variables_by_state_group(&self.state_variable_indices, &self.state_variable_num_of_bits, "state")?;
@@ -517,9 +512,9 @@ fn decode_state_group_indices(
     Ok(result)
 }
 
-pub struct SummandGroupBdd {
+pub struct SummandGroupBdd<B: BddOps = OxiddBddBackend> {
     /// The BDD representing the transition relation for this summand group.
-    relation: BDDFunction,
+    relation: B::Bdd,
 
     /// The indices of the read variables for this summand group.
     read_variables: Vec<VarNo>,
@@ -528,11 +523,11 @@ pub struct SummandGroupBdd {
     write_variables: Vec<VarNo>,
 }
 
-impl SummandGroupBdd {
+impl<B: BddOps> SummandGroupBdd<B> {
     /// Creates a new summand group with the given transition relation.
     ///
     /// Read variables are current state variables, and write variables are next state variables.
-    pub fn new(relation: BDDFunction, read_variables: Vec<VarNo>, write_variables: Vec<VarNo>) -> Self {
+    pub fn new(relation: B::Bdd, read_variables: Vec<VarNo>, write_variables: Vec<VarNo>) -> Self {
         Self {
             relation,
             read_variables,
@@ -541,7 +536,7 @@ impl SummandGroupBdd {
     }
 
     /// Returns the BDD representing the transition relation for this summand group.
-    pub fn relation(&self) -> &BDDFunction {
+    pub fn relation(&self) -> &B::Bdd {
         &self.relation
     }
 
@@ -556,23 +551,18 @@ impl SummandGroupBdd {
     }
 }
 
-/// Creates BDD of variables for the given variable numbers.
-pub fn compute_vars_bdd(
-    manager_ref: &BDDManagerRef,
-    vars: &[VarNo],
-) -> Result<(Vec<BDDFunction>, BDDFunction), OutOfMemory> {
-    manager_ref.with_manager_shared(|manager| -> Result<_, OutOfMemory> {
-        let mut vector = Vec::new();
-        let mut bdd: BDDFunction = BDDFunction::t(manager);
+/// Returns the functions of the given variables, and their conjunction.
+pub fn compute_vars_bdd<O: BddOps + ?Sized>(ops: &O, vars: &[VarNo]) -> Result<(Vec<O::Bdd>, O::Bdd), MercError> {
+    let mut vector = Vec::new();
+    let mut bdd = ops.t();
 
-        for var in vars {
-            let var = BDDFunction::var(manager, *var)?;
-            vector.push(var.clone());
-            bdd = bdd.and(&var)?;
-        }
+    for var in vars {
+        let var = ops.var(*var)?;
+        bdd = ops.and(&bdd, &var)?;
+        vector.push(var);
+    }
 
-        Ok((vector, bdd))
-    })
+    Ok((vector, bdd))
 }
 
 #[cfg(test)]
@@ -584,51 +574,51 @@ mod tests {
     use merc_utilities::random_test;
     use merc_utilities::test_logger;
 
-    use crate::BDD_CACHE_CAPACITY;
-    use crate::BDD_NODE_CAPACITY;
+    use crate::BddBackend;
     use crate::LddBackend;
     use crate::SymbolicLtsBdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
     use crate::random_symbolic_lts;
     use crate::read_symbolic_lts;
-    use crate::test_backends::backend_tests;
+    use crate::test_backends::bdd_backend_tests;
 
-    backend_tests!(
+    bdd_backend_tests!(
         test_from_symbolic_lts_bdd_abp => check_from_symbolic_lts_bdd_abp,
         test_random_to_symbolic_lts_conversion => check_random_to_symbolic_lts_conversion,
     );
 
-    fn check_from_symbolic_lts_bdd_abp<B: LddBackend>(ldd_manager: &B) {
+    fn check_from_symbolic_lts_bdd_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         test_logger();
 
         let input = include_bytes!("../../../../../examples/lts/abp.sym");
 
-        let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+        let bdd_manager = new_backend();
         let symbolic_lts = read_symbolic_lts(ldd_manager, &input[..]).unwrap();
 
         // This only tests that the conversion does not panic.
         SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
     }
 
-    fn check_random_to_symbolic_lts_conversion<B: LddBackend>(ldd_manager: &B) {
+    fn check_random_to_symbolic_lts_conversion<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         random_test(10, |rng| {
-            let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-
             let mut chosen = None;
             for _ in 0..20 {
+                // A backend holds the variables of one LTS.
+                let bdd_manager = new_backend();
                 let lts = random_symbolic_lts(rng, ldd_manager, 5, 3).unwrap();
                 let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
                 // `to_symbolic_lts` reconstructs layer order from bit-level variables; zero-bit
                 // state variables carry no bit-level representation and are outside this conversion path.
                 if lts_bdd.state_variable_num_of_bits().iter().all(|&bits| bits > 0) {
-                    chosen = Some((lts, lts_bdd));
+                    chosen = Some((lts, lts_bdd, bdd_manager));
                     break;
                 }
             }
 
-            let (lts, lts_bdd) = chosen.expect("Failed to generate a random LTS with non-zero state bit-widths");
+            let (lts, lts_bdd, bdd_manager) =
+                chosen.expect("Failed to generate a random LTS with non-zero state bit-widths");
             let converted_lts = lts_bdd.to_symbolic_lts(ldd_manager, &bdd_manager).unwrap();
 
             let mut original_builder = LtsBuilderMem::new(Vec::new(), Vec::new());

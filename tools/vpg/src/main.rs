@@ -349,7 +349,7 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
             } else {
                 let solutions = solve_variability_zielonka(&manager_ref, &game, args.vpg_solver, false)?;
                 for (index, w) in solutions.iter().enumerate() {
-                    for entry in CubeIterAll::new(game.configuration()) {
+                    for entry in CubeIterAll::new(&manager_ref, game.configuration()) {
                         let config = entry?;
                         let config_function = bits_to_bdd(&manager_ref, game.variables(), &config)?;
 

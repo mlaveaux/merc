@@ -3,30 +3,27 @@ use std::collections::HashSet;
 use std::fmt;
 
 use merc_io::LargeFormatter;
+use merc_utilities::MercError;
 use oxidd::BooleanFunction;
 use oxidd::Edge;
 use oxidd::Function;
-use oxidd::HasLevel;
 use oxidd::InnerNode;
 use oxidd::LevelNo;
 use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::Node;
 use oxidd::VarNo;
 use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 use oxidd::ldd::LDDFunction;
 use oxidd::ldd::Value;
 use oxidd::util::OutOfMemory;
 use oxidd::util::Ref;
 use oxidd::util::SatCountCache as OxiddSatCountCache;
-use oxidd_core::function::EdgeOfFunc;
 use oxidd_core::function::OwnEdgeOfFunc;
-use oxidd_core::util::EdgeDropGuard;
 use oxidd_core::util::num::F64;
 use rustc_hash::FxBuildHasher;
 use rustc_hash::FxHashMap;
 
+use crate::BddBackend;
+use crate::BddOps;
 use crate::LddOps;
 
 /// Result of [`approx_satcount`] and [`ldd_len`], either an exact integer count or an f64 approximation.
@@ -138,35 +135,40 @@ pub fn ldd_len(ldd: &LDDFunction, cache: &mut LddLenCache) -> SatCount {
 ///
 /// > support(f) = { x_i | exists x_0, ..., x_{i-1}, x_{i+1}, ..., x_n : f(x_0, ..., x_{i-1}, true, x_{i+1}, ..., x_n) != f(x_0, ..., x_{i-1}, false, x_{i+1}, ..., x_n) }
 #[cfg(test)]
-pub(crate) fn support(manager_ref: &BDDManagerRef, function: &BDDFunction) -> Result<Vec<VarNo>, OutOfMemory> {
-    let mut result = HashSet::new();
-    manager_ref.with_manager_shared(|manager| {
-        support_edge(manager, function.as_edge(manager), &mut result);
-    });
-    Ok(result.into_iter().collect())
-}
-
-/// Recursive implementation of [support].
-#[cfg(test)]
-fn support_edge<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    function: Ref<EdgeOfFunc<'id, BDDFunction>>,
-    result: &mut HashSet<VarNo>,
-) {
-    match manager.get_node(function) {
-        Node::Terminal(_) => (),
-        Node::Inner(node) => {
-            result.insert(node.level());
-
-            // Recurse into cofactors
-            let (high, low) = collect_children(node);
-            support_edge(manager, low, result);
-            support_edge(manager, high, result);
+pub(crate) fn support<O: BddOps + ?Sized>(ops: &O, function: &O::Bdd) -> Vec<VarNo> {
+    fn visit<O: BddOps + ?Sized>(
+        ops: &O,
+        function: &O::Bdd,
+        visited: &mut HashSet<O::Bdd>,
+        result: &mut HashSet<VarNo>,
+    ) {
+        if let Some((level, high, low)) = ops.cofactors(function)
+            && visited.insert(function.clone())
+        {
+            result.insert(ops.level_to_var(level));
+            visit(ops, &high, visited, result);
+            visit(ops, &low, visited, result);
         }
     }
+
+    let mut result = HashSet::new();
+    visit(ops, function, &mut HashSet::new(), &mut result);
+    let mut result: Vec<VarNo> = result.into_iter().collect();
+    result.sort_unstable();
+    result
 }
 
 pub type Substitution = [(VarNo, VarNo)];
+
+/// Translates the variable pairs of `substitution` to level pairs, sorted ascendingly.
+fn substitution_levels<O: BddOps + ?Sized>(ops: &O, substitution: &Substitution) -> Vec<(LevelNo, LevelNo)> {
+    let mut levels: Vec<(LevelNo, LevelNo)> = substitution
+        .iter()
+        .map(|(from, to)| (ops.var_to_level(*from), ops.var_to_level(*to)))
+        .collect();
+    levels.sort_unstable();
+    levels
+}
 
 /// Specialized substitution function for variables renaming that only works
 /// when the target variable is on the level directly below the renamed
@@ -189,32 +191,28 @@ pub type Substitution = [(VarNo, VarNo)];
 /// to level pairs internally, so the renaming remains correct after the
 /// variable order has been changed, as long as each target variable is directly
 /// below the renamed variable in the current order.
-pub fn variable_rename(
-    manager_ref: &BDDManagerRef,
-    function: &BDDFunction,
+pub fn variable_rename<B: BddBackend>(
+    backend: &B,
+    function: &B::Bdd,
     substitution: &Substitution,
-) -> Result<BDDFunction, OutOfMemory> {
-    manager_ref.with_manager_shared(|manager| -> Result<BDDFunction, OutOfMemory> {
-        // The recursion works on levels; variable numbers only coincide with
-        // levels while no reordering has taken place.
-        let mut levels: Vec<(LevelNo, LevelNo)> = substitution
-            .iter()
-            .map(|(from, to)| (manager.var_to_level(*from), manager.var_to_level(*to)))
-            .collect();
-        levels.sort_unstable();
+) -> Result<B::Bdd, MercError> {
+    backend.with_bdd_ops(|ops| variable_rename_with(ops, function, substitution))
+}
 
-        // Every substitution must be to the level directly below.
-        for (from, to) in &levels {
-            debug_assert!(from + 1 == *to, "Variable renaming must be to the level directly below");
-        }
+/// [variable_rename] with operations that were already acquired, see [`BddBackend::with_bdd_ops`].
+pub fn variable_rename_with<O: BddOps + ?Sized>(
+    ops: &O,
+    function: &O::Bdd,
+    substitution: &Substitution,
+) -> Result<O::Bdd, MercError> {
+    let levels = substitution_levels(ops, substitution);
 
-        let mut cache = FxHashMap::default();
+    // Every substitution must be to the level directly below.
+    for (from, to) in &levels {
+        debug_assert!(from + 1 == *to, "Variable renaming must be to the level directly below");
+    }
 
-        Ok(BDDFunction::from_edge(
-            manager,
-            variable_rename_edge(manager, &mut cache, function.as_edge(manager), &levels)?,
-        ))
-    })
+    variable_rename_rec(ops, &mut FxHashMap::default(), function, &levels)
 }
 
 /// Implementation of [variable_rename]. The `substitution` contains pairs of
@@ -228,77 +226,52 @@ pub fn variable_rename(
 /// `from`-level node or via the `level > from` branch.  The remaining
 /// substitution suffix is therefore uniquely determined by the node's level
 /// alone, so two paths to the same node always arrive with the same slice.
-pub fn variable_rename_edge<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    cache: &mut FxHashMap<BDDFunction, BDDFunction>,
-    function: Ref<EdgeOfFunc<'id, BDDFunction>>,
-    substitution: &Substitution,
-) -> Result<OwnEdgeOfFunc<'id, BDDFunction>, OutOfMemory> {
-    let node = match manager.get_node(function) {
-        Node::Terminal(terminal) => return manager.get_terminal(terminal),
-        Node::Inner(node) => node,
+fn variable_rename_rec<O: BddOps + ?Sized>(
+    ops: &O,
+    cache: &mut FxHashMap<O::Bdd, O::Bdd>,
+    function: &O::Bdd,
+    substitution: &[(LevelNo, LevelNo)],
+) -> Result<O::Bdd, MercError> {
+    let Some((level, high, low)) = ops.cofactors(function) else {
+        return Ok(function.clone());
     };
 
-    if let Some(cached) = cache.get(&BDDFunction::from_edge(manager, manager.clone_edge(function))) {
-        return Ok(manager.clone_edge(cached.as_edge(manager)));
+    if let Some(cached) = cache.get(function) {
+        return Ok(cached.clone());
     }
 
-    let (from, to) = match substitution.first() {
-        None => {
-            // No variables to substitute, so remains identity.
-            return Ok(manager.clone_edge(function));
-        }
-        Some((from, to)) => (from, to),
+    let Some(&(from, to)) = substitution.first() else {
+        // No variables to substitute, so remains identity.
+        return Ok(function.clone());
     };
 
-    let result = if node.level() == *from {
-        let (high, low) = collect_children(node);
+    let result = if level == from {
         // Rename variable from 'from' to 'to'.
-        let high = EdgeDropGuard::new(manager, variable_rename_edge(manager, cache, high, &substitution[1..])?);
-        let low = EdgeDropGuard::new(manager, variable_rename_edge(manager, cache, low, &substitution[1..])?);
+        let high = variable_rename_rec(ops, cache, &high, &substitution[1..])?;
+        let low = variable_rename_rec(ops, cache, &low, &substitution[1..])?;
 
-        let high_high = match manager.get_node(high.borrowed()) {
-            Node::Inner(node) => {
-                if node.level() == *to {
-                    // This is f[x <- true][x+1 <- true]
-                    collect_children(node).0
-                } else {
-                    high.borrowed()
-                }
-            }
-            Node::Terminal(_terminal) => high.borrowed(),
+        // This is f[x <- true][x+1 <- true] and f[x <- false][x+1 <- false].
+        let high_high = match ops.cofactors(&high) {
+            Some((level, high_high, _)) if level == to => high_high,
+            _ => high,
+        };
+        let low_low = match ops.cofactors(&low) {
+            Some((level, _, low_low)) if level == to => low_low,
+            _ => low,
         };
 
-        let low_low = match manager.get_node(low.borrowed()) {
-            Node::Inner(node) => {
-                if node.level() == *to {
-                    // There are f[x <- false][x+1 <- false]
-                    collect_children(node).1
-                } else {
-                    low.borrowed()
-                }
-            }
-            Node::Terminal(_terminal) => low.borrowed(),
-        };
-
-        reduce(manager, *to, manager.clone_edge(high_high), manager.clone_edge(low_low))
-    } else if node.level() > *from {
+        ops.make_node_at(to, &high_high, &low_low)?
+    } else if level > from {
         // We are past the substitution point, so just continue.
-        variable_rename_edge(manager, cache, function, &substitution[1..])
+        variable_rename_rec(ops, cache, function, &substitution[1..])?
     } else {
-        // node.level() < *from, in this case we keep the variable as is.
-        let (high, low) = collect_children(node);
-        let high = variable_rename_edge(manager, cache, high, substitution)?;
-        let low = variable_rename_edge(manager, cache, low, substitution)?;
+        // level < from, in this case we keep the variable as is.
+        let high = variable_rename_rec(ops, cache, &high, substitution)?;
+        let low = variable_rename_rec(ops, cache, &low, substitution)?;
+        ops.make_node_at(level, &high, &low)?
+    };
 
-        reduce(manager, node.level(), high, low)
-    }?;
-
-    cache.insert(
-        BDDFunction::from_edge(manager, manager.clone_edge(function)),
-        BDDFunction::from_edge(manager, manager.clone_edge(result.borrowed())),
-    );
-
+    cache.insert(function.clone(), result.clone());
     Ok(result)
 }
 
@@ -315,32 +288,28 @@ pub fn variable_rename_edge<'id>(
 ///
 /// where `x+1` denotes the level below `x`. The variable pairs are translated
 /// to level pairs internally, as in [variable_rename].
-pub fn variable_rename_reverse(
-    manager_ref: &BDDManagerRef,
-    function: &BDDFunction,
+pub fn variable_rename_reverse<B: BddBackend>(
+    backend: &B,
+    function: &B::Bdd,
     substitution: &Substitution,
-) -> Result<BDDFunction, OutOfMemory> {
-    manager_ref.with_manager_shared(|manager| -> Result<BDDFunction, OutOfMemory> {
-        // The recursion works on levels; variable numbers only coincide with
-        // levels while no reordering has taken place.
-        let mut levels: Vec<(LevelNo, LevelNo)> = substitution
-            .iter()
-            .map(|(from, to)| (manager.var_to_level(*from), manager.var_to_level(*to)))
-            .collect();
-        levels.sort_unstable();
+) -> Result<B::Bdd, MercError> {
+    backend.with_bdd_ops(|ops| variable_rename_reverse_with(ops, function, substitution))
+}
 
-        // Every substitution must be to the level directly above.
-        for (from, to) in &levels {
-            debug_assert!(*from == to + 1, "Variable renaming must be to the level directly above");
-        }
+/// [variable_rename_reverse] with operations that were already acquired, see [`BddBackend::with_bdd_ops`].
+pub fn variable_rename_reverse_with<O: BddOps + ?Sized>(
+    ops: &O,
+    function: &O::Bdd,
+    substitution: &Substitution,
+) -> Result<O::Bdd, MercError> {
+    let levels = substitution_levels(ops, substitution);
 
-        let mut cache = FxHashMap::default();
+    // Every substitution must be to the level directly above.
+    for (from, to) in &levels {
+        debug_assert!(*from == to + 1, "Variable renaming must be to the level directly above");
+    }
 
-        Ok(BDDFunction::from_edge(
-            manager,
-            variable_rename_reverse_edge(manager, &mut cache, function.as_edge(manager), &levels)?,
-        ))
-    })
+    variable_rename_reverse_rec(ops, &mut FxHashMap::default(), function, &levels)
 }
 
 /// Implementation of [variable_rename_reverse]. The `substitution` contains
@@ -348,9 +317,8 @@ pub fn variable_rename_reverse(
 ///
 /// # Cache key
 ///
-/// The cache is keyed on `(BDDFunction, &Substitution)` — the node *and* the
-/// current substitution slice — because `to < from`: the `to`-level appears
-/// above the `from`-level in the BDD.  A node at level `> from` can be reached
+/// The cache is keyed on the node *and* the length of the remaining substitution, because `to < from`: the
+/// `to`-level appears above the `from`-level in the BDD.  A node at level `> from` can be reached
 /// via two distinct paths:
 ///
 /// 1. Through a `to`-level node, which consumes the entry and passes
@@ -360,82 +328,59 @@ pub fn variable_rename_reverse(
 ///    preserves the full slice.
 ///
 /// The same BDD node can therefore be visited with different substitution
-/// slices, so the slice must be part of the cache key to avoid returning a
+/// suffixes, so the suffix must be part of the cache key to avoid returning a
 /// stale result.
-pub fn variable_rename_reverse_edge<'id, 'a>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    cache: &mut FxHashMap<(BDDFunction, &'a Substitution), BDDFunction>,
-    function: Ref<EdgeOfFunc<'id, BDDFunction>>,
-    substitution: &'a Substitution,
-) -> Result<OwnEdgeOfFunc<'id, BDDFunction>, OutOfMemory> {
-    let node = match manager.get_node(function) {
-        Node::Terminal(terminal) => return manager.get_terminal(terminal),
-        Node::Inner(node) => node,
+fn variable_rename_reverse_rec<O: BddOps + ?Sized>(
+    ops: &O,
+    cache: &mut FxHashMap<(O::Bdd, usize), O::Bdd>,
+    function: &O::Bdd,
+    substitution: &[(LevelNo, LevelNo)],
+) -> Result<O::Bdd, MercError> {
+    let Some((level, high, low)) = ops.cofactors(function) else {
+        return Ok(function.clone());
     };
 
-    if let Some(cached) = cache.get(&(
-        BDDFunction::from_edge(manager, manager.clone_edge(function)),
-        substitution,
-    )) {
-        return Ok(manager.clone_edge(cached.as_edge(manager)));
+    let key = (function.clone(), substitution.len());
+    if let Some(cached) = cache.get(&key) {
+        return Ok(cached.clone());
     }
 
-    let (from, to) = match substitution.first() {
-        None => {
-            // No variables to substitute, identity.
-            return Ok(manager.clone_edge(function));
-        }
-        Some((from, to)) => (from, to),
+    let Some(&(from, to)) = substitution.first() else {
+        // No variables to substitute, identity.
+        return Ok(function.clone());
     };
 
-    let result = if node.level() == *to {
+    let result = if level == to {
         // Build node at level `to` using cofactors of `from` where present.
-        let (high, low) = collect_children(node);
+        let high = variable_rename_reverse_rec(ops, cache, &high, &substitution[1..])?;
+        let low = variable_rename_reverse_rec(ops, cache, &low, &substitution[1..])?;
 
-        let high = EdgeDropGuard::new(
-            manager,
-            variable_rename_reverse_edge(manager, cache, high, &substitution[1..])?,
-        );
-        let low = EdgeDropGuard::new(
-            manager,
-            variable_rename_reverse_edge(manager, cache, low, &substitution[1..])?,
-        );
-
-        let high_high = match manager.get_node(high.borrowed()) {
-            Node::Inner(node) if node.level() == *from => collect_children(node).0,
-            _ => high.borrowed(),
+        let high_high = match ops.cofactors(&high) {
+            Some((level, high_high, _)) if level == from => high_high,
+            _ => high,
         };
-        let low_low = match manager.get_node(low.borrowed()) {
-            Node::Inner(node) if node.level() == *from => collect_children(node).1,
-            _ => low.borrowed(),
+        let low_low = match ops.cofactors(&low) {
+            Some((level, _, low_low)) if level == from => low_low,
+            _ => low,
         };
 
-        reduce(manager, *to, manager.clone_edge(high_high), manager.clone_edge(low_low))
-    } else if node.level() == *from {
+        ops.make_node_at(to, &high_high, &low_low)?
+    } else if level == from {
         // `x+1` appears: rename this node to level `to`.
-        let (high, low) = collect_children(node);
-        let high = variable_rename_reverse_edge(manager, cache, high, &substitution[1..])?;
-        let low = variable_rename_reverse_edge(manager, cache, low, &substitution[1..])?;
-        reduce(manager, *to, high, low)
-    } else if node.level() > *from {
+        let high = variable_rename_reverse_rec(ops, cache, &high, &substitution[1..])?;
+        let low = variable_rename_reverse_rec(ops, cache, &low, &substitution[1..])?;
+        ops.make_node_at(to, &high, &low)?
+    } else if level > from {
         // Past both `to` and `from`, drop this substitution.
-        variable_rename_reverse_edge(manager, cache, function, &substitution[1..])
+        variable_rename_reverse_rec(ops, cache, function, &substitution[1..])?
     } else {
         // Recurse normally, keeping the substitution.
-        let (high, low) = collect_children(node);
-        let high = variable_rename_reverse_edge(manager, cache, high, substitution)?;
-        let low = variable_rename_reverse_edge(manager, cache, low, substitution)?;
-        reduce(manager, node.level(), high, low)
-    }?;
+        let high = variable_rename_reverse_rec(ops, cache, &high, substitution)?;
+        let low = variable_rename_reverse_rec(ops, cache, &low, substitution)?;
+        ops.make_node_at(level, &high, &low)?
+    };
 
-    cache.insert(
-        (
-            BDDFunction::from_edge(manager, manager.clone_edge(function)),
-            substitution,
-        ),
-        BDDFunction::from_edge(manager, manager.clone_edge(result.borrowed())),
-    );
-
+    cache.insert(key, result.clone());
     Ok(result)
 }
 
@@ -484,118 +429,93 @@ pub fn element_of<O: LddOps + ?Sized>(ops: &O, vector: &[Value], ldd: &O::Ldd) -
 #[cfg(test)]
 mod tests {
     use merc_utilities::random_test;
-    use oxidd::BooleanFunction;
-    use oxidd::FunctionSubst;
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-    use oxidd::Subst;
-    use oxidd::bdd::BDDFunction;
-    use oxidd::util::AllocResult;
 
-    use crate::BDD_CACHE_CAPACITY;
-    use crate::BDD_NODE_CAPACITY;
+    use crate::BddBackend;
     use crate::FormatConfigSet;
-    use crate::compute_vars_bdd;
+    use crate::LddBackend;
     use crate::random_bdd;
     use crate::support;
+    use crate::test_backends::bdd_backend_tests;
     use crate::variable_rename;
     use crate::variable_rename_reverse;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_bdd_variable_rename() {
-        let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+    bdd_backend_tests!(
+        test_bdd_variable_rename => check_bdd_variable_rename,
+        test_random_bdd_support => check_random_bdd_support,
+        test_random_bdd_renaming => check_random_bdd_renaming,
+        test_random_bdd_renaming_reverse => check_random_bdd_renaming_reverse,
+    );
 
-        let vars: Vec<BDDFunction> = manager_ref
-            .with_manager_exclusive(|manager| {
-                AllocResult::from_iter(manager.add_vars(3).map(|i| BDDFunction::var(manager, i)))
-            })
-            .unwrap();
-
-        let res = vars[0].and(&vars[1]).unwrap().or(&vars[2]).unwrap();
-        let subst = variable_rename(&manager_ref, &res, &[(0, 1), (1, 2)]).unwrap();
-        assert!(subst.satisfiable());
+    /// Returns a backend with `count` variables, and their functions.
+    fn with_vars<B: BddBackend>(new_backend: fn() -> B, count: usize) -> (B, Vec<B::Bdd>) {
+        let backend = new_backend();
+        let vars = backend
+            .add_vars((0..count).map(|i| format!("x{i}")).collect())
+            .unwrap()
+            .map(|var| backend.var(var).unwrap())
+            .collect();
+        (backend, vars)
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_bdd_support() {
+    fn check_bdd_variable_rename<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+        let (backend, vars) = with_vars(new_backend, 3);
+
+        let res = backend.or(&backend.and(&vars[0], &vars[1]).unwrap(), &vars[2]).unwrap();
+        let subst = variable_rename(&backend, &res, &[(0, 1), (1, 2)]).unwrap();
+        assert!(!backend.is_false(&subst));
+    }
+
+    fn check_random_bdd_support<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(25, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let (backend, vars) = with_vars(new_backend, 4);
 
-            let vars = manager_ref
-                .with_manager_exclusive(|manager| {
-                    manager
-                        .add_vars(4)
-                        .map(|v| BDDFunction::var(manager, v))
-                        .collect::<Result<Vec<BDDFunction>, _>>()
-                })
-                .unwrap();
+            let function = random_bdd(&backend, rng, &vars, 8).unwrap();
+            let support = support(&backend, &function);
 
-            let function = random_bdd(&manager_ref, rng, &vars, 8).unwrap();
-            let _support = support(&manager_ref, &function).unwrap();
-
-            // TODO: Verify support correctness
+            // A variable is in the support iff the function depends on it.
+            for var in 0..4 {
+                let positive = backend.restrict(&function, &vars[var as usize]).unwrap();
+                let negative = backend
+                    .restrict(&function, &backend.not(&vars[var as usize]).unwrap())
+                    .unwrap();
+                assert_eq!(support.contains(&var), positive != negative, "variable {var}");
+            }
         });
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_bdd_renaming() {
+    fn check_random_bdd_renaming<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(25, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let (backend, vars) = with_vars(new_backend, 4);
 
-            let vars = manager_ref
-                .with_manager_exclusive(|manager| {
-                    manager
-                        .add_vars(4)
-                        .map(|v| BDDFunction::var(manager, v))
-                        .collect::<Result<Vec<BDDFunction>, _>>()
-                })
+            let function = random_bdd(&backend, rng, &vars, 8).unwrap();
+            println!("input: {}", FormatConfigSet::new(&backend, &function));
+
+            let expected = backend
+                .substitute(&function, &[0, 2], &[vars[1].clone(), vars[3].clone()])
                 .unwrap();
+            let renamed = variable_rename(&backend, &function, &[(0, 1), (2, 3)]).unwrap();
 
-            let function = random_bdd(&manager_ref, rng, &vars, 8).unwrap();
-
-            let to = compute_vars_bdd(&manager_ref, &[1, 3]).unwrap().0;
-            let substitution = Subst::new(&[0, 2], &to);
-            println!("input: {}", FormatConfigSet(&function));
-
-            let expected = function.substitute(&substitution).unwrap();
-            let renamed = variable_rename(&manager_ref, &function, &[(0, 1), (2, 3)]).unwrap();
-
-            println!("expected: {}", FormatConfigSet(&expected));
-            println!("result: {}", FormatConfigSet(&renamed));
+            println!("expected: {}", FormatConfigSet::new(&backend, &expected));
+            println!("result: {}", FormatConfigSet::new(&backend, &renamed));
 
             assert!(expected == renamed, "Renaming did not match expected substitution");
         });
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_bdd_renaming_reverse() {
+    fn check_random_bdd_renaming_reverse<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(25, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let (backend, vars) = with_vars(new_backend, 4);
 
-            let vars = manager_ref
-                .with_manager_exclusive(|manager| {
-                    manager
-                        .add_vars(4)
-                        .map(|v| BDDFunction::var(manager, v))
-                        .collect::<Result<Vec<BDDFunction>, _>>()
-                })
+            let function = random_bdd(&backend, rng, &vars, 8).unwrap();
+            println!("input: {}", FormatConfigSet::new(&backend, &function));
+
+            let expected = backend
+                .substitute(&function, &[1, 3], &[vars[0].clone(), vars[2].clone()])
                 .unwrap();
+            let renamed = variable_rename_reverse(&backend, &function, &[(1, 0), (3, 2)]).unwrap();
 
-            let function = random_bdd(&manager_ref, rng, &vars, 8).unwrap();
-
-            let to = compute_vars_bdd(&manager_ref, &[0, 2]).unwrap().0;
-            let substitution = Subst::new(&[1, 3], &to);
-            println!("input: {}", FormatConfigSet(&function));
-
-            let expected = function.substitute(&substitution).unwrap();
-            let renamed = variable_rename_reverse(&manager_ref, &function, &[(1, 0), (3, 2)]).unwrap();
-
-            println!("expected: {}", FormatConfigSet(&expected));
-            println!("renamed: {}", FormatConfigSet(&renamed));
+            println!("expected: {}", FormatConfigSet::new(&backend, &expected));
+            println!("renamed: {}", FormatConfigSet::new(&backend, &renamed));
 
             assert!(
                 expected == renamed,

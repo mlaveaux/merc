@@ -1,10 +1,6 @@
 use log::info;
 use log::trace;
-use oxidd::BooleanFunction;
-use oxidd::ManagerRef;
 use oxidd::VarNo;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 use oxidd::util::OptBool;
 use rustc_hash::FxBuildHasher;
 use rustc_hash::FxHashMap;
@@ -18,10 +14,10 @@ use merc_lts::StateIndex;
 use merc_lts::TransitionLabel;
 use merc_utilities::MercError;
 
+use crate::BddBackend;
+use crate::BddOps;
 use crate::CubeIterAll;
-use crate::SatCountCache;
 use crate::SymbolicLtsBdd;
-use crate::approx_satcount;
 use crate::to_value;
 
 /// Converts a symbolic LTS to an explicit LTS.
@@ -30,14 +26,15 @@ use crate::to_value;
 ///
 /// This basically applies the symbolic transitions to every state in the state
 /// space, and constructs the explicit LTS.
-pub fn convert_symbolic_lts_bdd<B, L>(
-    manager_ref: &BDDManagerRef,
-    output: &mut B,
-    lts: &SymbolicLtsBdd<L>,
-) -> Result<B::LTS, MercError>
+pub fn convert_symbolic_lts_bdd<B, L, Out>(
+    manager_ref: &B,
+    output: &mut Out,
+    lts: &SymbolicLtsBdd<L, B>,
+) -> Result<Out::LTS, MercError>
 where
+    B: BddBackend,
     L: TransitionLabel,
-    B: LtsBuilder<L>,
+    Out: LtsBuilder<L>,
 {
     // Compute for every read and write index its position in the transition vector.
     let state_variables = lts.state_variables().to_vec();
@@ -115,9 +112,8 @@ where
     }
 
     // Total number of states for progress reporting.
-    let mut satcount_cache = SatCountCache::new();
     let total_number_of_states =
-        approx_satcount(lts.states(), lts.state_variables().len() as VarNo, &mut satcount_cache);
+        manager_ref.sat_count(lts.states(), lts.state_variables(), &mut B::SatCountCache::default());
     info!(
         "Converting symbolic LTS to explicit LTS with {} states",
         total_number_of_states
@@ -137,7 +133,7 @@ where
 
     // All states have been explored, so add them to the discovered set immediately.
     let mut discovered: IndexedSet<Vec<OptBool>, FxBuildHasher> = IndexedSet::new();
-    for cube in CubeIterAll::with_variables(lts.states(), &state_variables) {
+    for cube in CubeIterAll::with_variables(manager_ref, lts.states(), &state_variables) {
         let cube = cube?;
 
         let (_, inserted) = discovered.insert(cube);
@@ -164,7 +160,7 @@ where
     // Avoid reallocations.
     let mut target = vec![OptBool::False; state_variables.len()];
 
-    for (index, cube) in CubeIterAll::with_variables(lts.states(), &state_variables).enumerate() {
+    for (index, cube) in CubeIterAll::with_variables(manager_ref, lts.states(), &state_variables).enumerate() {
         let cube = cube?;
 
         // Find the index of this state, it was already added before.
@@ -179,9 +175,9 @@ where
             // read-parameter matching is required and transitions of other states are never
             // enumerated.
             let restriction = build_state_restriction(manager_ref, &read_var_positions[group_index], &cube)?;
-            let relation = group.relation().restrict(&restriction)?;
+            let relation = manager_ref.restrict(group.relation(), &restriction)?;
 
-            for transition in CubeIterAll::with_variables(&relation, &enum_variables[group_index]) {
+            for transition in CubeIterAll::with_variables(manager_ref, &relation, &enum_variables[group_index]) {
                 let transition = transition?;
 
                 // Apply the transition writes to the state vector.
@@ -229,7 +225,7 @@ where
     }
 
     // Find the initial state.
-    let mut initial_state = CubeIterAll::with_variables(lts.initial_state(), &state_variables);
+    let mut initial_state = CubeIterAll::with_variables(manager_ref, lts.initial_state(), &state_variables);
     let initial_state = initial_state.next().ok_or("Symbolic LTS has no initial state")??;
 
     let initial_state_index = discovered
@@ -240,26 +236,24 @@ where
 }
 
 /// Builds a BDD restriction cube fixing every read variable to its concrete value
-/// in the given state, suitable for use with [`BooleanFunction::restrict`].
-fn build_state_restriction(
-    manager_ref: &BDDManagerRef,
+/// in the given state, suitable for use with [`BddOps::restrict`].
+fn build_state_restriction<O: BddOps + ?Sized>(
+    ops: &O,
     read_positions: &[(VarNo, usize)],
     state: &[OptBool],
-) -> Result<BDDFunction, MercError> {
-    manager_ref.with_manager_shared(|manager| {
-        let mut result = BDDFunction::t(manager);
+) -> Result<O::Bdd, MercError> {
+    let mut result = ops.t();
 
-        for &(var, pos) in read_positions {
-            let literal = BDDFunction::var(manager, var)?;
-            result = match state[pos] {
-                OptBool::True => result.and(&literal)?,
-                // Concrete states never contain don't cares, so treat None as false.
-                OptBool::False | OptBool::None => result.and(&literal.not()?)?,
-            };
-        }
+    for &(var, pos) in read_positions {
+        let literal = ops.var(var)?;
+        result = match state[pos] {
+            OptBool::True => ops.and(&result, &literal)?,
+            // Concrete states never contain don't cares, so treat None as false.
+            OptBool::False | OptBool::None => ops.and(&result, &ops.not(&literal)?)?,
+        };
+    }
 
-        Ok(result)
-    })
+    Ok(result)
 }
 
 /// Computes the positions of the write indices in the enumeration vector.
@@ -305,27 +299,28 @@ mod tests {
     use merc_utilities::random_test;
     use merc_utilities::test_logger;
 
-    use crate::BDD_CACHE_CAPACITY;
-    use crate::BDD_NODE_CAPACITY;
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
+    use crate::BddBackend;
+    use crate::LddBackend;
     use crate::SymbolicLtsBdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
     use crate::random_symbolic_lts;
     use crate::read_symbolic_lts;
+    use crate::test_backends::bdd_backend_tests;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_convert_symbolic_lts_bdd_abp() {
+    bdd_backend_tests!(
+        test_convert_symbolic_lts_bdd_abp => check_convert_symbolic_lts_bdd_abp,
+        test_random_convert_symbolic_lts_bdd => check_random_convert_symbolic_lts_bdd,
+    );
+
+    fn check_convert_symbolic_lts_bdd_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         test_logger();
 
         let input = include_bytes!("../../../../../examples/lts/abp.sym");
 
-        let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-        let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-        let symbolic_lts = read_symbolic_lts(&ldd_manager, &input[..]).unwrap();
-        let symbolic_lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
+        let bdd_manager = new_backend();
+        let symbolic_lts = read_symbolic_lts(ldd_manager, &input[..]).unwrap();
+        let symbolic_lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
 
         let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
         let lts = convert_symbolic_lts_bdd(&bdd_manager, &mut builder, &symbolic_lts_bdd).unwrap();
@@ -334,18 +329,14 @@ mod tests {
         assert_eq!(lts.num_of_transitions(), 92);
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_convert_symbolic_lts_bdd() {
+    fn check_random_convert_symbolic_lts_bdd<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-
-            let lts = random_symbolic_lts(rng, &ldd_manager, 10, 5).unwrap();
+            let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
-            let explicit_lts = convert_symbolic_lts(&ldd_manager, &mut builder, &lts).unwrap();
+            let explicit_lts = convert_symbolic_lts(ldd_manager, &mut builder, &lts).unwrap();
 
-            let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &lts).unwrap();
+            let bdd_manager = new_backend();
+            let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
             let explicit_lts_bdd = convert_symbolic_lts_bdd(&bdd_manager, &mut builder, &lts_bdd).unwrap();

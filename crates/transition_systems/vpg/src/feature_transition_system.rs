@@ -66,7 +66,7 @@ pub fn read_fts<R: Read>(
         if let Some(action) = action.actions.first() {
             if let Some(arg) = action.args.first() {
                 let expr = data_expr_to_bdd(manager_ref, &features, arg)?;
-                debug!("Feature label {}", FormatConfigSet(&expr));
+                debug!("Feature label {}", FormatConfigSet::from_function(&expr));
                 feature_labels.push(expr);
             } else {
                 feature_labels.push(manager_ref.with_manager_shared(|manager| BDDFunction::t(manager)));
@@ -284,7 +284,12 @@ impl<L: TransitionLabel> TransitionLabel for FeaturedLabel<L> {
 
 impl<L: TransitionLabel> fmt::Debug for FeaturedLabel<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?} [{}]", self.label, FormatConfigSet(&self.feature_expr))
+        write!(
+            f,
+            "{:?} [{}]",
+            self.label,
+            FormatConfigSet::from_function(&self.feature_expr)
+        )
     }
 }
 

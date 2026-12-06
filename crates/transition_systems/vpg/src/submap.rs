@@ -253,7 +253,7 @@ impl fmt::Debug for Submap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, func) in self.mapping.iter().enumerate() {
             if func.satisfiable() {
-                write!(f, " {} ({})", i, FormatConfigSet(func))?;
+                write!(f, " {} ({})", i, FormatConfigSet::from_function(func))?;
             }
         }
         Ok(())

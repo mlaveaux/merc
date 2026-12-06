@@ -69,7 +69,7 @@ impl<'a> fmt::Display for VpgDot<'a> {
                     "  v{} -> v{} [label=\"{}\"];",
                     v,
                     edge.to(),
-                    FormatConfigSet(edge.label())
+                    FormatConfigSet::from_function(edge.label())
                 )?;
             }
         }

@@ -1,21 +1,11 @@
-use oxidd::BooleanFunction;
-use oxidd::Function;
-use oxidd::Manager;
-use oxidd::ManagerRef;
 use oxidd::VarNo;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 use oxidd::util::OptBool;
-use oxidd::util::OutOfMemory;
-use oxidd::util::Ref;
-use oxidd_core::function::EdgeOfFunc;
-use oxidd_core::function::OwnEdgeOfFunc;
-use oxidd_core::util::EdgeDropGuard;
-use oxidd_rules_bdd::simple::BDDTerminal;
 use rustc_hash::FxHashMap;
 
 use merc_utilities::MercError;
 
+use crate::BddBackend;
+use crate::BddOps;
 use crate::LddBackend;
 use crate::LddOps;
 use crate::Value;
@@ -31,55 +21,48 @@ use crate::height;
 /// [compute_bits]. The conversion works recursively by processing the LDD node
 /// by node, and introducing bit number of BDD variables (given by
 /// `bit_variables`) for each layer in the LDD. These variables *must* already
-/// exist in the given BDD manager.
-pub fn ldd_to_bdd<O: LddOps + ?Sized>(
+/// exist in the given BDD backend.
+pub fn ldd_to_bdd<O: LddOps + ?Sized, B: BddBackend>(
     ldd_ops: &O,
-    bdd_manager_ref: &BDDManagerRef,
+    bdd_backend: &B,
     ldd: &O::Ldd,
     bits_per_layer: &O::Ldd,
     bit_variables: &[VarNo],
-) -> Result<BDDFunction, OutOfMemory> {
-    // For LDDs we can assume that nodes in one layer are unique, so we don't
-    // need the bits_per_layer and bit_variables in the cache.
-    let mut cache = FxHashMap::default();
-
-    bdd_manager_ref.with_manager_shared(|bdd_manager| -> Result<BDDFunction, OutOfMemory> {
-        Ok(BDDFunction::from_edge(
-            bdd_manager,
-            ldd_to_bdd_edge(ldd_ops, bdd_manager, &mut cache, ldd, bits_per_layer, bit_variables)?,
-        ))
+) -> Result<B::Bdd, MercError> {
+    bdd_backend.with_bdd_ops(|bdd_ops| {
+        // For LDDs we can assume that nodes in one layer are unique, so we don't
+        // need the bits_per_layer and bit_variables in the cache.
+        let mut cache = FxHashMap::default();
+        ldd_to_bdd_with(ldd_ops, bdd_ops, &mut cache, ldd, bits_per_layer, bit_variables)
     })
 }
 
-/// Recursive implementation of [ldd_to_bdd].
-pub fn ldd_to_bdd_edge<'id, O: LddOps + ?Sized>(
+/// Recursive implementation of [ldd_to_bdd], with BDD operations that were already acquired.
+pub fn ldd_to_bdd_with<O: LddOps + ?Sized, P: BddOps + ?Sized>(
     ldd_ops: &O,
-    bdd_manager: &<BDDFunction as Function>::Manager<'id>,
-    cache: &mut FxHashMap<O::Ldd, BDDFunction>,
+    bdd_ops: &P,
+    cache: &mut FxHashMap<O::Ldd, P::Bdd>,
     ldd: &O::Ldd,
     bits_per_layer: &O::Ldd,
     bit_variables: &[VarNo],
-) -> Result<OwnEdgeOfFunc<'id, BDDFunction>, OutOfMemory> {
+) -> Result<P::Bdd, MercError> {
     // Base cases
     let Some((value, down, right)) = ldd_ops.node(ldd) else {
-        return bdd_manager.get_terminal(if ldd_ops.is_empty(ldd) {
-            BDDTerminal::False
+        return Ok(if ldd_ops.is_empty(ldd) {
+            bdd_ops.f()
         } else {
-            BDDTerminal::True
+            bdd_ops.t()
         });
     };
 
     if let Some(cached) = cache.get(ldd) {
-        return Ok(bdd_manager.clone_edge(cached.as_edge(bdd_manager)));
+        return Ok(cached.clone());
     }
 
     let (bits_value, bits_down, _bits_right) = ldd_ops.node(bits_per_layer).expect("bits_per_layer is an inner node");
 
     // Right branch does not consume variables at this layer
-    let right_bdd = EdgeDropGuard::new(
-        bdd_manager,
-        ldd_to_bdd_edge(ldd_ops, bdd_manager, cache, &right, bits_per_layer, bit_variables)?,
-    );
+    let right_bdd = ldd_to_bdd_with(ldd_ops, bdd_ops, cache, &right, bits_per_layer, bit_variables)?;
 
     let needed_bits = bits_value as usize;
     assert!(
@@ -89,43 +72,31 @@ pub fn ldd_to_bdd_edge<'id, O: LddOps + ?Sized>(
     );
 
     // Recurse on down with the remaining variables after consuming this layer
-    let mut down_bdd = EdgeDropGuard::new(
-        bdd_manager,
-        ldd_to_bdd_edge(
-            ldd_ops,
-            bdd_manager,
-            cache,
-            &down,
-            &bits_down,
-            &bit_variables[needed_bits..],
-        )?,
-    );
+    let mut down_bdd = ldd_to_bdd_with(
+        ldd_ops,
+        bdd_ops,
+        cache,
+        &down,
+        &bits_down,
+        &bit_variables[needed_bits..],
+    )?;
 
     // Encode current value using the variables for this layer (MSB to LSB)
     // Current layer variables: vars[0..bits_value]
     // The `ite` is necessary since the variables are not in sorted order.
-    let f_edge = EdgeDropGuard::new(bdd_manager, bdd_manager.get_terminal(BDDTerminal::False)?);
+    let f = bdd_ops.f();
     for i in 0..bits_value {
         let bit = bits_value - i - 1; // MSB first
-        let var_no = bit_variables[bit as usize];
-        let var = EdgeDropGuard::new(bdd_manager, BDDFunction::var_edge(bdd_manager, var_no)?);
-        if value & (1 << i) != 0 {
-            // bit is 1
-            down_bdd = EdgeDropGuard::new(
-                bdd_manager,
-                BDDFunction::ite_edge(bdd_manager, var.borrowed(), down_bdd.borrowed(), f_edge.borrowed())?,
-            );
+        let var = bdd_ops.var(bit_variables[bit as usize])?;
+        down_bdd = if value & (1 << i) != 0 {
+            bdd_ops.ite(&var, &down_bdd, &f)?
         } else {
-            // bit is 0
-            down_bdd = EdgeDropGuard::new(
-                bdd_manager,
-                BDDFunction::ite_edge(bdd_manager, var.borrowed(), f_edge.borrowed(), down_bdd.borrowed())?,
-            );
-        }
+            bdd_ops.ite(&var, &f, &down_bdd)?
+        };
     }
 
-    let result = BDDFunction::or_edge(bdd_manager, down_bdd.borrowed(), right_bdd.borrowed())?;
-    cache.insert(ldd.clone(), BDDFunction::from_edge_ref(bdd_manager, result.borrowed()));
+    let result = bdd_ops.or(&down_bdd, &right_bdd)?;
+    cache.insert(ldd.clone(), result.clone());
     Ok(result)
 }
 
@@ -134,62 +105,53 @@ pub fn ldd_to_bdd_edge<'id, O: LddOps + ?Sized>(
 ///
 /// The vector has a position for every entry of `bits_per_layer`, whose value is encoded by that many of the
 /// `variables`, most significant bit first.
-pub fn bdd_to_ldd<B: LddBackend>(
-    backend: &B,
-    manager_ref: &BDDManagerRef,
-    bdd: &BDDFunction,
+pub fn bdd_to_ldd<L: LddBackend, B: BddBackend>(
+    ldd_backend: &L,
+    bdd_backend: &B,
+    bdd: &B::Bdd,
     variables: &[VarNo],
     bits_per_layer: &[Value],
-) -> Result<B::Ldd, MercError> {
-    backend.reserve_levels(bits_per_layer.len());
-    // The LDD operations and the BDD manager are both acquired once for the whole conversion.
-    backend.with_ops(|ops| {
-        manager_ref.with_manager_shared(|manager| {
+) -> Result<L::Ldd, MercError> {
+    ldd_backend.reserve_levels(bits_per_layer.len());
+    // The LDD and BDD operations are both acquired once for the whole conversion.
+    ldd_backend.with_ops(|ops| {
+        bdd_backend.with_bdd_ops(|bdd_ops| {
             let mut cache = FxHashMap::default();
-            bdd_to_ldd_edge(
-                ops,
-                manager,
-                &mut cache,
-                0,
-                bdd.as_edge(manager),
-                variables,
-                bits_per_layer,
-            )
+            bdd_to_ldd_with(ops, bdd_ops, &mut cache, 0, bdd, variables, bits_per_layer)
         })
     })
 }
 
 /// Recursive implementation of [bdd_to_ldd]: decodes the positions from `level` on, which `bits_per_layer` describes,
 /// into an LDD that resides at `level`.
-#[allow(clippy::mutable_key_type)]
-pub fn bdd_to_ldd_edge<'id, O: LddOps + ?Sized>(
+pub fn bdd_to_ldd_with<O: LddOps + ?Sized, P: BddOps + ?Sized>(
     ops: &O,
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    cache: &mut FxHashMap<(BDDFunction, usize), O::Ldd>,
+    bdd_ops: &P,
+    cache: &mut FxHashMap<(P::Bdd, usize), O::Ldd>,
     level: usize,
-    bdd: Ref<EdgeOfFunc<'id, BDDFunction>>,
+    bdd: &P::Bdd,
     variables: &[VarNo],
     bits_per_layer: &[Value],
 ) -> Result<O::Ldd, MercError> {
-    match manager.get_node(bdd) {
-        // The empty set is represented by the False terminal.
-        oxidd::Node::Terminal(BDDTerminal::False) => return Ok(ops.empty_set()),
-        // Once every position is decoded the BDD must be the True terminal, since any remaining path would require
-        // further variables.
-        node if bits_per_layer.is_empty() => {
-            debug_assert!(
-                matches!(node, oxidd::Node::Terminal(BDDTerminal::True)),
-                "Expected the True terminal after consuming all variables"
-            );
-            return Ok(ops.empty_vector());
-        }
-        _ => {}
+    // The empty set is represented by the False terminal.
+    if bdd_ops.is_false(bdd) {
+        return Ok(ops.empty_set());
+    }
+
+    // Once every position is decoded the BDD must be the True terminal, since any remaining path would require
+    // further variables.
+    if bits_per_layer.is_empty() {
+        debug_assert!(
+            bdd_ops.is_true(bdd),
+            "Expected the True terminal after consuming all variables"
+        );
+        return Ok(ops.empty_vector());
     }
 
     // Shared BDD subgraphs (including the True terminal reached while variables remain) are otherwise expanded
     // independently each time, causing exponential blowup when the same node is reachable via multiple paths. The
     // number of remaining positions determines the level and the variables.
-    let cache_key = (BDDFunction::from_edge_ref(manager, bdd), bits_per_layer.len());
+    let cache_key = (bdd.clone(), bits_per_layer.len());
     if let Some(cached) = cache.get(&cache_key) {
         return Ok(cached.clone());
     }
@@ -197,18 +159,18 @@ pub fn bdd_to_ldd_edge<'id, O: LddOps + ?Sized>(
     // The values of this position, with the BDD of the remaining positions for each of them.
     let num_bits = bits_per_layer[0] as usize;
     let mut values = Vec::new();
-    decode_value(manager, bdd, &variables[..num_bits], 0, &mut values)?;
+    decode_value(bdd_ops, bdd, &variables[..num_bits], 0, &mut values)?;
 
     // Build the nodes of this level from the largest value to the smallest, so that every node gets its right sibling.
     let mut result = ops.empty_set();
     values.sort_unstable_by_key(|(value, _)| std::cmp::Reverse(*value));
     for (value, rest) in values {
-        let down = bdd_to_ldd_edge(
+        let down = bdd_to_ldd_with(
             ops,
-            manager,
+            bdd_ops,
             cache,
             level + 1,
-            rest.as_edge(manager),
+            &rest,
             &variables[num_bits..],
             &bits_per_layer[1..],
         )?;
@@ -221,19 +183,19 @@ pub fn bdd_to_ldd_edge<'id, O: LddOps + ?Sized>(
 
 /// Collects the values that the `variables` of one position (most significant bit first) can take in `bdd`, together
 /// with the cofactor of `bdd` for every value, where `value` holds the bits that are decoded so far.
-fn decode_value<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    bdd: Ref<EdgeOfFunc<'id, BDDFunction>>,
+fn decode_value<P: BddOps + ?Sized>(
+    bdd_ops: &P,
+    bdd: &P::Bdd,
     variables: &[VarNo],
     value: Value,
-    result: &mut Vec<(Value, BDDFunction)>,
-) -> Result<(), OutOfMemory> {
-    if let oxidd::Node::Terminal(BDDTerminal::False) = manager.get_node(bdd) {
+    result: &mut Vec<(Value, P::Bdd)>,
+) -> Result<(), MercError> {
+    if bdd_ops.is_false(bdd) {
         return Ok(());
     }
 
     let Some((&var, rest)) = variables.split_first() else {
-        result.push((value, BDDFunction::from_edge_ref(manager, bdd)));
+        result.push((value, bdd.clone()));
         return Ok(());
     };
 
@@ -242,17 +204,13 @@ fn decode_value<'id>(
     // independent of the BDD variable ordering. This is required because state and next-state
     // bit variables are interleaved level-wise, whereas a relation groups all read bits before
     // all write bits, so the variable list is generally not in level order.
-    let var_edge = EdgeDropGuard::new(manager, BDDFunction::var_edge(manager, var)?);
-    let neg_var_edge = EdgeDropGuard::new(manager, BDDFunction::not_edge(manager, var_edge.borrowed())?);
-    let high = EdgeDropGuard::new(manager, BDDFunction::restrict_edge(manager, bdd, var_edge.borrowed())?);
-    let low = EdgeDropGuard::new(
-        manager,
-        BDDFunction::restrict_edge(manager, bdd, neg_var_edge.borrowed())?,
-    );
+    let var_bdd = bdd_ops.var(var)?;
+    let high = bdd_ops.restrict(bdd, &var_bdd)?;
+    let low = bdd_ops.restrict(bdd, &bdd_ops.not(&var_bdd)?)?;
 
     let bit = 1 << rest.len();
-    decode_value(manager, high.borrowed(), rest, value | bit, result)?;
-    decode_value(manager, low.borrowed(), rest, value, result)
+    decode_value(bdd_ops, &high, rest, value | bit, result)?;
+    decode_value(bdd_ops, &low, rest, value, result)
 }
 
 /// Computes the highest value for every layer in the LDD
@@ -358,13 +316,9 @@ pub fn compute_bits(highest: &[u32]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-
     use merc_utilities::random_test;
 
-    use crate::BDD_CACHE_CAPACITY;
-    use crate::BDD_NODE_CAPACITY;
+    use crate::BddBackend;
     use crate::FormatConfigSet;
     use crate::LddBackend;
     use crate::LddDisplay;
@@ -376,9 +330,13 @@ mod tests {
     use crate::random_vector_set;
     use crate::required_bits;
     use crate::test_backends::backend_tests;
+    use crate::test_backends::bdd_backend_tests;
 
     backend_tests!(
         test_random_compute_highest => check_random_compute_highest,
+    );
+
+    bdd_backend_tests!(
         test_random_ldd_to_bdd => check_random_ldd_to_bdd,
     );
 
@@ -417,7 +375,7 @@ mod tests {
         })
     }
 
-    fn check_random_ldd_to_bdd<B: LddBackend>(manager: &B) {
+    fn check_random_ldd_to_bdd<L: LddBackend, B: BddBackend>(manager: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
             let set = random_vector_set(rng, 50, 3, 5);
 
@@ -428,15 +386,18 @@ mod tests {
             let bits = compute_bits(&highest);
             let bits_dd = manager.singleton(&bits).unwrap();
 
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+            let backend = new_backend();
 
             let total_bits: u32 = bits.iter().sum();
             println!("Total bits: {}", total_bits);
             println!("Bits per layer: {:?}", bits);
-            let vars = manager_ref.with_manager_exclusive(|manager| manager.add_vars(total_bits).collect::<Vec<_>>());
-            let bdd = ldd_to_bdd(manager, &manager_ref, &ldd, &bits_dd, &vars).unwrap();
-            println!("resulting BDD: {}", FormatConfigSet(&bdd));
-            let resulting_ldd = bdd_to_ldd(manager, &manager_ref, &bdd, &vars, &bits).unwrap();
+            let vars: Vec<_> = backend
+                .add_vars((0..total_bits).map(|i| format!("b{i}")).collect())
+                .unwrap()
+                .collect();
+            let bdd = ldd_to_bdd(manager, &backend, &ldd, &bits_dd, &vars).unwrap();
+            println!("resulting BDD: {}", FormatConfigSet::new(&backend, &bdd));
+            let resulting_ldd = bdd_to_ldd(manager, &backend, &bdd, &vars, &bits).unwrap();
 
             println!("resulting LDD: {}", LddDisplay::new(manager, &resulting_ldd));
             assert!(ldd == resulting_ldd, "Converted LDD does not match original");

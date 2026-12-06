@@ -375,7 +375,7 @@ impl<'a> VariabilityZielonkaSolver<'a> {
 
         // 9. alpha := attr_x(\mu).
         trace!("{indent}gamma: {:?}", gamma);
-        trace!("{indent}C: {}", FormatConfigSet(&C));
+        trace!("{indent}C: {}", FormatConfigSet::from_function(&C));
         let alpha = self.attractor(x, &gamma, mu)?;
         trace!("{indent}alpha: {:?}", alpha);
 
@@ -389,6 +389,7 @@ impl<'a> VariabilityZielonkaSolver<'a> {
 
         // omega_prime[not_x] restricted to (gamma \ C)
         let C_restricted = minus(
+            self.manager_ref,
             &if self.alternative_solving {
                 self.true_bdd.clone()
             } else {
@@ -419,6 +420,7 @@ impl<'a> VariabilityZielonkaSolver<'a> {
 
             // beta := attr_not_x(omega'_not_x | C')
             let C1_restricted = minus(
+                self.manager_ref,
                 &if self.alternative_solving {
                     self.true_bdd.clone()
                 } else {

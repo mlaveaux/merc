@@ -178,6 +178,112 @@ pub trait BddOps: Sync {
     }
 }
 
+/// A reference to operations is operations, so that types such as [`CubeIter`](crate::CubeIter), which own their
+/// operations, can borrow them instead.
+impl<T: BddOps + ?Sized> BddOps for &T {
+    type Bdd = T::Bdd;
+
+    fn t(&self) -> Self::Bdd {
+        (**self).t()
+    }
+
+    fn f(&self) -> Self::Bdd {
+        (**self).f()
+    }
+
+    fn var(&self, var: VarNo) -> Result<Self::Bdd, MercError> {
+        (**self).var(var)
+    }
+
+    fn not(&self, f: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).not(f)
+    }
+
+    fn and(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).and(a, b)
+    }
+
+    fn or(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).or(a, b)
+    }
+
+    fn equiv(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).equiv(a, b)
+    }
+
+    fn imp(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).imp(a, b)
+    }
+
+    fn diff(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).diff(a, b)
+    }
+
+    fn ite(&self, i: &Self::Bdd, t: &Self::Bdd, e: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).ite(i, t, e)
+    }
+
+    fn exists(&self, f: &Self::Bdd, vars: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).exists(f, vars)
+    }
+
+    fn forall(&self, f: &Self::Bdd, vars: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).forall(f, vars)
+    }
+
+    fn and_exists(&self, a: &Self::Bdd, b: &Self::Bdd, vars: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).and_exists(a, b, vars)
+    }
+
+    fn substitute(&self, f: &Self::Bdd, vars: &[VarNo], replacements: &[Self::Bdd]) -> Result<Self::Bdd, MercError> {
+        (**self).substitute(f, vars, replacements)
+    }
+
+    fn is_false(&self, f: &Self::Bdd) -> bool {
+        (**self).is_false(f)
+    }
+
+    fn is_true(&self, f: &Self::Bdd) -> bool {
+        (**self).is_true(f)
+    }
+
+    fn cofactors(&self, f: &Self::Bdd) -> Option<(LevelNo, Self::Bdd, Self::Bdd)> {
+        (**self).cofactors(f)
+    }
+
+    fn make_node_at(&self, level: LevelNo, high: &Self::Bdd, low: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).make_node_at(level, high, low)
+    }
+
+    fn var_to_level(&self, var: VarNo) -> LevelNo {
+        (**self).var_to_level(var)
+    }
+
+    fn level_to_var(&self, level: LevelNo) -> VarNo {
+        (**self).level_to_var(level)
+    }
+
+    fn num_vars(&self) -> VarNo {
+        (**self).num_vars()
+    }
+
+    fn restrict(&self, f: &Self::Bdd, cube: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).restrict(f, cube)
+    }
+
+    fn var_cube(&self, vars: &[VarNo]) -> Result<Self::Bdd, MercError> {
+        (**self).var_cube(vars)
+    }
+
+    fn cube(&self, variables: &[VarNo], bits: &[OptBool]) -> Result<Self::Bdd, MercError> {
+        (**self).cube(variables, bits)
+    }
+
+    fn pick_cube(&self, f: &Self::Bdd) -> Option<Vec<OptBool>> {
+        (**self).pick_cube(f)
+    }
+}
+
 /// A BDD implementation, see the [module documentation](self).
 pub trait BddBackend: BddOps + Clone + Send {
     /// Remembers the counts of nodes between calls of [`BddBackend::sat_count`].

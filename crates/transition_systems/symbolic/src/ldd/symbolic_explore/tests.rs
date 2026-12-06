@@ -287,8 +287,8 @@ fn check_reachability_fixture_is_reachable_set<B: LddBackend>(manager: &B) {
     );
 }
 
-/// The larger fixtures take minutes in a debug build, and CI runs the debug tests with `--include-ignored`,
-/// so instead of being ignored this test only exists in release builds, which the nightly CI runs.
+// The larger fixtures take minutes in a debug build, and CI runs the debug tests with `--include-ignored`,
+// so instead of being ignored this test only exists in release builds, which the nightly CI runs.
 #[cfg(not(debug_assertions))]
 backend_tests!(test_reachability_fixtures_slow => check_reachability_fixtures_slow);
 

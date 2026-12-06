@@ -17,7 +17,7 @@ pub fn project_variability_parity_games_iter<'a>(
     vpg: &'a VariabilityParityGame,
     timing: &'a Timing,
 ) -> impl Iterator<Item = Result<(Projected, &'a Timing), MercError>> {
-    CubeIterAll::new(vpg.configuration()).map(move |cube| {
+    CubeIterAll::new(vpg.configuration().manager_ref(), vpg.configuration()).map(move |cube| {
         let cube = cube?;
         let bdd = match bits_to_bdd(&vpg.configuration().manager_ref(), vpg.variables(), &cube) {
             Ok(bdd) => bdd,

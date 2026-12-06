@@ -7,6 +7,7 @@ use std::io::Write;
 use itertools::Itertools;
 use log::info;
 use oxidd::BooleanFunction;
+use oxidd::Function;
 use oxidd::Manager;
 use oxidd::ManagerRef;
 use oxidd::bdd::BDDFunction;
@@ -202,7 +203,7 @@ pub fn parse_configuration_set(
                 ))?;
                 match c {
                     '1' => conjunction = conjunction.and(var)?,
-                    '0' => conjunction = minus(&conjunction, var)?,
+                    '0' => conjunction = minus(&conjunction.manager_ref(), &conjunction, var)?,
                     '-' => {} // don't care
                     _ => {
                         return Err(MercError::from(IOError::InvalidHeader(
@@ -225,7 +226,11 @@ pub fn write_vpg<W: Write>(writer: &mut W, game: &VariabilityParityGame) -> Resu
     info!("Writing variability parity game to .vpg format...");
     let mut writer = BufWriter::new(writer);
 
-    writeln!(writer, "confs {};", FormatConfigSet(game.configuration()))?;
+    writeln!(
+        writer,
+        "confs {};",
+        FormatConfigSet::from_function(game.configuration())
+    )?;
     writeln!(writer, "parity {};", game.num_of_vertices())?;
 
     let progress = TimeProgress::new(
@@ -241,7 +246,11 @@ pub fn write_vpg<W: Write>(writer: &mut W, game: &VariabilityParityGame) -> Resu
             writer,
             "{}",
             game.outgoing_edges(v).format_with(",", |edge, fmt| {
-                fmt(&format_args!("{}|{}", edge.to(), FormatConfigSet(edge.label())))
+                fmt(&format_args!(
+                    "{}|{}",
+                    edge.to(),
+                    FormatConfigSet::from_function(edge.label())
+                ))
             })
         )?;
 
