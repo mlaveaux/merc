@@ -237,7 +237,7 @@ fn test_partial_solving_is_sound_with_incomplete_vertices() {
         // even though `symbolic` actually has all of them already. Every accelerator must stay
         // sound against the real game regardless.
         let incomplete_cubes: Vec<_> = cubes.iter().filter(|_| rng.random_bool(0.3)).collect();
-        let incomplete = merc_symbolic::from_iter(&manager, incomplete_cubes.into_iter());
+        let incomplete = merc_symbolic::from_iter(&manager, incomplete_cubes.into_iter()).unwrap();
 
         let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
         let expected_winner = |v: usize| {

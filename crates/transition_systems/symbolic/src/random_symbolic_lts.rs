@@ -1,9 +1,3 @@
-use oxidd::LevelNo;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
 use rand::Rng;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
@@ -19,28 +13,29 @@ use merc_lts::TransitionLabel;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
+use crate::LddBackend;
 use crate::SummandGroup;
 use crate::SymbolicLPS;
 use crate::SymbolicLts;
+use crate::Value;
 use crate::from_iter;
 use crate::random_vector_set;
 use crate::reachability;
 
 /// Generates random symbolic LTSs for testing purposes.
-pub fn random_symbolic_lts<R: Rng>(
+pub fn random_symbolic_lts<R: Rng, B: LddBackend>(
     rng: &mut R,
-    manager: &LDDManagerRef,
+    manager: &B,
     num_state_variables: usize,
     num_action_labels: usize,
-) -> Result<SymbolicLts<LtsMultiAction<LtsAction>>, MercError> {
+) -> Result<SymbolicLts<LtsMultiAction<LtsAction>, B>, MercError> {
     let num_of_values = 5usize;
 
     let states = random_vector_set(rng, 100, num_state_variables, num_of_values as u32);
     let initial_state = states.iter().choose(rng).ok_or("at least one state generated")?;
 
-    manager.with_manager_exclusive(|m| {
-        m.add_vars((2 * initial_state.len() as LevelNo).saturating_sub(m.num_levels()));
-    });
+    // The relations are the longest vectors: a read and a write value per parameter, and the action label.
+    manager.reserve_levels(2 * initial_state.len() + 1);
 
     let mut action_labels = Vec::new();
     for i in 0..num_action_labels {
@@ -93,7 +88,7 @@ pub fn random_symbolic_lts<R: Rng>(
                 vector
             })
             .collect();
-        let relation_bdd = from_iter(manager, relation.iter());
+        let relation_bdd = from_iter(manager, relation.iter())?;
 
         summand_groups.push(SummandGroup::new(
             manager,
@@ -104,7 +99,7 @@ pub fn random_symbolic_lts<R: Rng>(
         )?)
     }
 
-    let initial_state_ldd = from_iter(manager, std::iter::once(initial_state));
+    let initial_state_ldd = from_iter(manager, std::iter::once(initial_state))?;
 
     // Explore via a lightweight wrapper so SymbolicLts is only constructed at the end
     // with the actual reachable state set.
@@ -126,20 +121,20 @@ pub fn random_symbolic_lts<R: Rng>(
 }
 
 /// Minimal [SymbolicLPS] wrapper used during exploration before the final [SymbolicLts] is built.
-struct ExplorationLps {
-    initial_state: LDDFunction,
-    summand_groups: Vec<SummandGroup>,
+struct ExplorationLps<B: LddBackend> {
+    initial_state: B::Ldd,
+    summand_groups: Vec<SummandGroup<B>>,
 }
 
-impl SymbolicLPS for ExplorationLps {
-    type Backend = oxidd::ldd::LDDManagerRef;
-    type Group = SummandGroup;
+impl<B: LddBackend> SymbolicLPS for ExplorationLps<B> {
+    type Backend = B;
+    type Group = SummandGroup<B>;
     type Learner<'a>
         = crate::NoLearner
     where
         Self: 'a;
 
-    fn initial_state(&self) -> &LDDFunction {
+    fn initial_state(&self) -> &B::Ldd {
         &self.initial_state
     }
 
@@ -147,7 +142,7 @@ impl SymbolicLPS for ExplorationLps {
         &self.summand_groups
     }
 
-    fn group_learner<'a>(&'a self, _storage: &'a LDDManagerRef) -> Option<crate::NoLearner> {
+    fn group_learner<'a>(&'a self, _storage: &'a B) -> Option<crate::NoLearner> {
         None
     }
 }

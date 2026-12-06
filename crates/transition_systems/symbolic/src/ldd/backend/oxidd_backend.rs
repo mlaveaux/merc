@@ -23,6 +23,7 @@ use crate::ldd::LddManager;
 use crate::ldd_len;
 use crate::node_of;
 use crate::parallel_map_reduce;
+use crate::relevel;
 
 use super::BackendRelationMeta;
 use super::LddBackend;
@@ -192,6 +193,32 @@ impl LddOps for OxiddOps<'_, '_> {
         node_of(self.manager, set)
     }
 
+    fn make_node(
+        &self,
+        level: usize,
+        value: Value,
+        down: &LDDFunction,
+        right: &LDDFunction,
+    ) -> Result<LDDFunction, MercError> {
+        // OxiDD's `make_node` does not apply the reduction rule.
+        if self.is_empty(down) {
+            return Ok(right.clone());
+        }
+        check_levels(self.manager, level + 1)?;
+        Ok(LDDFunction::make_node(
+            self.manager,
+            level as LevelNo,
+            value,
+            down,
+            right,
+        )?)
+    }
+
+    fn relevel(&self, set: &LDDFunction, level: usize) -> Result<LDDFunction, MercError> {
+        check_levels(self.manager, level + self.height(set))?;
+        Ok(relevel(self.manager, set, level as LevelNo)?)
+    }
+
     fn parallel_any(
         &self,
         count: usize,
@@ -339,6 +366,22 @@ impl LddOps for LDDManagerRef {
 
     fn node(&self, set: &LDDFunction) -> Option<(Value, LDDFunction, LDDFunction)> {
         set.node()
+    }
+
+    fn make_node(
+        &self,
+        level: usize,
+        value: Value,
+        down: &LDDFunction,
+        right: &LDDFunction,
+    ) -> Result<LDDFunction, MercError> {
+        reserve_levels(self, level + 1);
+        self.with_ops(|ops| ops.make_node(level, value, down, right))
+    }
+
+    fn relevel(&self, set: &LDDFunction, level: usize) -> Result<LDDFunction, MercError> {
+        reserve_levels(self, level + self.height(set));
+        self.with_ops(|ops| ops.relevel(set, level))
     }
 
     // Saturation and the parallel helpers hold the manager for their whole duration anyway.

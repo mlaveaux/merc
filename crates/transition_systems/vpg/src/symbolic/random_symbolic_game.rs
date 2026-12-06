@@ -57,13 +57,13 @@ pub fn encode_parity_game<G: PG, R: Rng>(
 
     let cubes: Vec<Vec<Value>> = (0..num_of_vertices).map(|v| digits(v, radix, k)).collect();
 
-    let all_vertices = from_iter(manager, cubes.iter());
+    let all_vertices = from_iter(manager, cubes.iter())?;
 
     let even_cubes: Vec<&Vec<Value>> = (0..num_of_vertices)
         .filter(|&v| game.owner(VertexIndex::new(v)) == Player::Even)
         .map(|v| &cubes[v])
         .collect();
-    let even_vertices = from_iter(manager, even_cubes.into_iter());
+    let even_vertices = from_iter(manager, even_cubes.into_iter())?;
 
     let mut priority_cubes: BTreeMap<crate::Priority, Vec<&Vec<Value>>> = BTreeMap::new();
     for (v, cube) in cubes.iter().enumerate() {
@@ -74,8 +74,8 @@ pub fn encode_parity_game<G: PG, R: Rng>(
     }
     let priorities = priority_cubes
         .into_iter()
-        .map(|(priority, block)| (priority, from_iter(manager, block.into_iter())))
-        .collect();
+        .map(|(priority, block)| Ok((priority, from_iter(manager, block.into_iter())?)))
+        .collect::<Result<_, MercError>>()?;
 
     // Every relation reads and writes all `k` positions, so they all share the same meta.
     let read_write: Vec<Value> = (0..k as Value).collect();
@@ -108,10 +108,15 @@ pub fn encode_parity_game<G: PG, R: Rng>(
         .into_iter()
         .filter(|vectors| !vectors.is_empty())
         .map(|vectors| {
-            let relation = from_iter(manager, vectors.iter());
-            SylvanTransitionGroup::new(relation, meta.clone(), read_write.clone(), read_write.clone())
+            let relation = from_iter(manager, vectors.iter())?;
+            Ok(SylvanTransitionGroup::new(
+                relation,
+                meta.clone(),
+                read_write.clone(),
+                read_write.clone(),
+            ))
         })
-        .collect();
+        .collect::<Result<_, MercError>>()?;
 
     let odd_vertices = all_vertices.diff(&even_vertices)?;
     let symbolic_game = SymbolicParityGame::new(

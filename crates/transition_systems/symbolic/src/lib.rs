@@ -18,6 +18,8 @@ mod variable_order;
 mod random_symbolic_lts;
 #[cfg(test)]
 mod random_vector_set;
+#[cfg(test)]
+mod test_backends;
 
 pub(crate) use bdd::*;
 pub(crate) use dependency_graph::*;

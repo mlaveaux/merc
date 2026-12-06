@@ -28,7 +28,7 @@ pub fn convert_symbolic_parity_game(
     vertices: &LDDFunction,
 ) -> Result<(ParityGame, Vec<Vec<Value>>), MercError> {
     let mut index: IndexedSet<Vec<Value>, FxBuildHasher> = IndexedSet::new();
-    let mut cube_iter = iter(vertices);
+    let mut cube_iter = iter(manager, vertices);
     while let Some(cube) = cube_iter.next() {
         index.insert(cube.clone());
     }
@@ -56,7 +56,7 @@ pub fn convert_symbolic_parity_game(
         let singleton = manager.with_manager_shared(|m| LDDFunction::singleton(m, cube))?;
         let successors = game.successors(&singleton)?.intsec(vertices)?;
 
-        let mut successor_iter = iter(&successors);
+        let mut successor_iter = iter(manager, &successors);
         while let Some(successor) = successor_iter.next() {
             let target = index
                 .index(successor)

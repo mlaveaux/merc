@@ -171,6 +171,62 @@ pub trait LddOps: Sync {
     /// with a larger value. Together this is enough to traverse a set, see [`LddOps::for_each_vector`].
     fn node(&self, set: &Self::Ldd) -> Option<(Value, Self::Ldd, Self::Ldd)>;
 
+    /// Returns the set whose root is the node `(value, down, right)`: the vectors `value · d` for every `d` in
+    /// `down`, and the vectors of `right`, which must all start with a larger value. When `down` is empty this is
+    /// `right`, so the result is always reduced.
+    ///
+    /// `level` is the position of the node in the vectors. OxiDD stores the nodes per level, so there `down` must
+    /// reside at `level + 1` and `right` at `level`, see [`LddOps::relevel`]; Sylvan ignores it. Fails in a
+    /// [`LddBackend::with_ops`] context if the level was not reserved.
+    fn make_node(
+        &self,
+        level: usize,
+        value: Value,
+        down: &Self::Ldd,
+        right: &Self::Ldd,
+    ) -> Result<Self::Ldd, MercError>;
+
+    /// Returns `set` such that its root resides at position `level`, for [`LddOps::make_node`]. The sets that the
+    /// operations return reside at position 0, and the children of a node at position `l` reside at `l + 1` (down)
+    /// and `l` (right). The default returns `set`, which is right for backends whose nodes do not depend on their
+    /// position.
+    fn relevel(&self, set: &Self::Ldd, _level: usize) -> Result<Self::Ldd, MercError> {
+        Ok(set.clone())
+    }
+
+    /// Returns the length of the vectors in `set`, or 0 for the empty set.
+    fn height(&self, set: &Self::Ldd) -> usize {
+        // All right siblings have the same height, so only the down chain counts.
+        let mut height = 0;
+        let mut current = set.clone();
+        while let Some((_, down, _)) = self.node(&current) {
+            height += 1;
+            current = down;
+        }
+        height
+    }
+
+    /// Returns true iff `set` contains `vector`.
+    fn contains(&self, set: &Self::Ldd, vector: &[Value]) -> bool {
+        let mut current = set.clone();
+        let mut rest = vector;
+        loop {
+            match (self.node(&current), rest.split_first()) {
+                // A terminal: the empty vector is in it iff it is not the empty set.
+                (None, None) => return !self.is_empty(&current),
+                (None, Some(_)) | (Some(_), None) => return false,
+                (Some((value, down, right)), Some((&first, tail))) => match value.cmp(&first) {
+                    std::cmp::Ordering::Less => current = right,
+                    std::cmp::Ordering::Equal => {
+                        current = down;
+                        rest = tail;
+                    }
+                    std::cmp::Ordering::Greater => return false,
+                },
+            }
+        }
+    }
+
     /// Calls `callback` for every vector in `set`, in lexicographic order.
     fn for_each_vector(&self, set: &Self::Ldd, callback: &mut dyn FnMut(&[Value])) {
         fn visit<O: LddOps + ?Sized>(

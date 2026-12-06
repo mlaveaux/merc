@@ -13,18 +13,18 @@ use oxidd::VarNo;
 use oxidd::bdd::BDDFunction;
 use oxidd::bdd::BDDManagerRef;
 use oxidd::error::DuplicateVarName;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
 use oxidd::util::OutOfMemory;
 
 use merc_data::DataExpression;
 use merc_utilities::MercError;
-use oxidd::ldd::LDDFunction;
 
+use crate::LddBackend;
+use crate::LddOps;
 use crate::SummandGroup;
 use crate::SymbolicLTS;
 use crate::SymbolicLts;
 use crate::TransitionGroup;
+use crate::Value;
 use crate::bdd_to_ldd;
 use crate::compute_bits;
 use crate::compute_highest;
@@ -76,8 +76,8 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     ///
     /// Fails if `manager_bdd` already holds variables, since a BDD manager can only hold the
     /// variables for a single symbolic LTS.
-    pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L, Backend = oxidd::ldd::LDDManagerRef>>(
-        manager: &LDDManagerRef,
+    pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L>>(
+        manager: &LS::Backend,
         manager_bdd: &BDDManagerRef,
         lts: &LS,
     ) -> Result<Self, MercError> {
@@ -170,7 +170,7 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
         );
 
         // Convert the states to a BDD representation.
-        let bits_dd = manager.with_manager_shared(|m| LDDFunction::singleton(m, &state_bits))?;
+        let bits_dd = manager.singleton(&state_bits)?;
         let all_state_variables_bits: Vec<VarNo> = state_variables_bits.iter().flatten().cloned().collect();
         let states = ldd_to_bdd(manager, manager_bdd, lts.states(), &bits_dd, &all_state_variables_bits)?;
         let initial_state = ldd_to_bdd(
@@ -221,7 +221,7 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
                 index, group, relation_bits, variables
             );
 
-            let bits_dd = manager.with_manager_shared(|m| LDDFunction::singleton(m, &relation_bits))?;
+            let bits_dd = manager.singleton(&relation_bits)?;
             let relation_bdd = ldd_to_bdd(manager, manager_bdd, group.relation(), &bits_dd, &variables)?;
 
             transition_groups.push(SummandGroupBdd::new(
@@ -345,11 +345,11 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     ///
     /// This is primarily intended for writing quotient results back to the
     /// mCRL2 `.sym` format through [crate::write_symbolic_lts].
-    pub fn to_symbolic_lts(
+    pub fn to_symbolic_lts<B: LddBackend>(
         &self,
-        ldd_manager: &LDDManagerRef,
+        ldd_manager: &B,
         bdd_manager: &BDDManagerRef,
-    ) -> Result<SymbolicLts<L>, MercError> {
+    ) -> Result<SymbolicLts<L, B>, MercError> {
         let state_bits: Vec<Value> = self.state_variable_num_of_bits.clone();
         let state_groups =
             split_variables_by_state_group(&self.state_variable_indices, &self.state_variable_num_of_bits, "state")?;
@@ -365,8 +365,6 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
             &self.states,
             &self.state_variable_indices,
             &state_bits,
-            0,
-            0,
         )?;
         let initial_state = bdd_to_ldd(
             ldd_manager,
@@ -374,8 +372,6 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
             &self.initial_state,
             &self.state_variable_indices,
             &state_bits,
-            0,
-            0,
         )?;
 
         let process_parameters: Vec<DataVariable> = (0..self.state_variable_num_of_bits.len())
@@ -431,8 +427,6 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
                 group.relation(),
                 &relation_variables,
                 &relation_bits,
-                0,
-                0,
             )?;
 
             let read_parameters = read_state_indices
@@ -592,40 +586,39 @@ mod tests {
 
     use crate::BDD_CACHE_CAPACITY;
     use crate::BDD_NODE_CAPACITY;
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
+    use crate::LddBackend;
     use crate::SymbolicLtsBdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
     use crate::random_symbolic_lts;
     use crate::read_symbolic_lts;
+    use crate::test_backends::backend_tests;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_from_symbolic_lts_bdd_abp() {
+    backend_tests!(
+        test_from_symbolic_lts_bdd_abp => check_from_symbolic_lts_bdd_abp,
+        test_random_to_symbolic_lts_conversion => check_random_to_symbolic_lts_conversion,
+    );
+
+    fn check_from_symbolic_lts_bdd_abp<B: LddBackend>(ldd_manager: &B) {
         test_logger();
 
         let input = include_bytes!("../../../../../examples/lts/abp.sym");
 
-        let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-        let symbolic_lts = read_symbolic_lts(&ldd_manager, &input[..]).unwrap();
+        let symbolic_lts = read_symbolic_lts(ldd_manager, &input[..]).unwrap();
 
         // This only tests that the conversion does not panic.
-        SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
+        SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_to_symbolic_lts_conversion() {
+    fn check_random_to_symbolic_lts_conversion<B: LddBackend>(ldd_manager: &B) {
         random_test(10, |rng| {
-            let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
             let bdd_manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
 
             let mut chosen = None;
             for _ in 0..20 {
-                let lts = random_symbolic_lts(rng, &ldd_manager, 5, 3).unwrap();
-                let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(&ldd_manager, &bdd_manager, &lts).unwrap();
+                let lts = random_symbolic_lts(rng, ldd_manager, 5, 3).unwrap();
+                let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
                 // `to_symbolic_lts` reconstructs layer order from bit-level variables; zero-bit
                 // state variables carry no bit-level representation and are outside this conversion path.
@@ -636,14 +629,14 @@ mod tests {
             }
 
             let (lts, lts_bdd) = chosen.expect("Failed to generate a random LTS with non-zero state bit-widths");
-            let converted_lts = lts_bdd.to_symbolic_lts(&ldd_manager, &bdd_manager).unwrap();
+            let converted_lts = lts_bdd.to_symbolic_lts(ldd_manager, &bdd_manager).unwrap();
 
             let mut original_builder = LtsBuilderMem::new(Vec::new(), Vec::new());
-            let explicit_from_original = convert_symbolic_lts(&ldd_manager, &mut original_builder, &lts).unwrap();
+            let explicit_from_original = convert_symbolic_lts(ldd_manager, &mut original_builder, &lts).unwrap();
 
             let mut converted_builder = LtsBuilderMem::new(Vec::new(), Vec::new());
             let explicit_from_converted =
-                convert_symbolic_lts(&ldd_manager, &mut converted_builder, &converted_lts).unwrap();
+                convert_symbolic_lts(ldd_manager, &mut converted_builder, &converted_lts).unwrap();
 
             assert!(
                 compare_lts(
@@ -663,7 +656,7 @@ mod tests {
 
             let mut converted_again_builder = LtsBuilderMem::new(Vec::new(), Vec::new());
             let explicit_from_roundtrip =
-                convert_symbolic_lts(&ldd_manager, &mut converted_again_builder, &converted_lts).unwrap();
+                convert_symbolic_lts(ldd_manager, &mut converted_again_builder, &converted_lts).unwrap();
 
             assert!(
                 compare_lts(

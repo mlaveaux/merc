@@ -1,44 +1,45 @@
 use std::fmt;
 use std::io::Read;
 
-use log::info;
-use merc_utilities::MercError;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
-
+use crate::LddBackend;
+use crate::LddOps;
+use crate::OxiddBackend;
 use crate::RawLddTable;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
+use crate::Value;
+use log::info;
+use merc_utilities::MercError;
 
 /// Returns the (initial state, transitions) read from the file in Sylvan's format.
-pub fn read_sylvan<R: Read>(manager: &LDDManagerRef, stream: &mut R) -> Result<SylvanLts, MercError> {
+pub fn read_sylvan<B: LddBackend, R: Read>(manager: &B, stream: &mut R) -> Result<SylvanLts<B>, MercError> {
     info!("Reading symbolic LTS in Sylvan format...");
     let mut reader = SylvanReader::new();
 
     let vector_length = read_u32(stream)?;
 
     // The relations and their meta-LDDs are the longest vectors: a read and a write value per position.
-    manager.with_manager_exclusive(|m| {
-        m.add_vars((2 * vector_length).saturating_sub(m.num_levels()));
-    });
+    manager.reserve_levels(2 * vector_length as usize);
 
     let _unused = read_u32(stream)?; // This is called 'k' in Sylvan's ldd2bdd.c, but unused.
     let initial_state = reader.read_ldd(manager, stream)?;
     let num_transitions: usize = read_u32(stream)? as usize;
-    let mut groups: Vec<SylvanTransitionGroup> = Vec::new();
+    let mut groups: Vec<SylvanTransitionGroup<B>> = Vec::new();
 
     // Read all the transition groups.
     for _ in 0..num_transitions {
         let (read_proj, write_proj) = read_projection(stream)?;
 
-        let (meta, empty) = manager.with_manager_shared(|m| -> Result<_, MercError> {
-            let meta = LDDFunction::relation_meta(m, &read_proj, &write_proj)?.meta;
-            Ok((meta, LDDFunction::empty_set(m)))
-        })?;
-        groups.push(SylvanTransitionGroup::new(empty, meta, read_proj, write_proj));
+        let positions = |indices: &[Value]| indices.iter().map(|i| *i as usize).collect::<Vec<_>>();
+        let meta = manager
+            .relation_meta(&positions(&read_proj), &positions(&write_proj))?
+            .meta;
+        groups.push(SylvanTransitionGroup::new(
+            manager.empty_set(),
+            meta,
+            read_proj,
+            write_proj,
+        ));
     }
 
     for transition in groups.iter_mut().take(num_transitions) {
@@ -71,14 +72,14 @@ pub fn read_projection<R: Read>(file: &mut R) -> Result<(Vec<Value>, Vec<Value>)
 }
 
 /// A symbolic labelled transition system read from a Sylvan file.
-pub struct SylvanLts {
-    initial_state: LDDFunction,
-    transition_groups: Vec<SylvanTransitionGroup>,
+pub struct SylvanLts<B: LddBackend = OxiddBackend> {
+    initial_state: B::Ldd,
+    transition_groups: Vec<SylvanTransitionGroup<B>>,
 }
 
-impl SylvanLts {
+impl<B: LddBackend> SylvanLts<B> {
     /// Creates a new Sylvan LTS.
-    pub fn new(initial_state: LDDFunction, transition_groups: Vec<SylvanTransitionGroup>) -> Self {
+    pub fn new(initial_state: B::Ldd, transition_groups: Vec<SylvanTransitionGroup<B>>) -> Self {
         Self {
             initial_state,
             transition_groups,
@@ -86,15 +87,15 @@ impl SylvanLts {
     }
 }
 
-impl SymbolicLPS for SylvanLts {
-    type Backend = oxidd::ldd::LDDManagerRef;
-    type Group = SylvanTransitionGroup;
+impl<B: LddBackend> SymbolicLPS for SylvanLts<B> {
+    type Backend = B;
+    type Group = SylvanTransitionGroup<B>;
     type Learner<'a>
         = crate::NoLearner
     where
         Self: 'a;
 
-    fn initial_state(&self) -> &LDDFunction {
+    fn initial_state(&self) -> &B::Ldd {
         &self.initial_state
     }
 
@@ -102,22 +103,22 @@ impl SymbolicLPS for SylvanLts {
         &self.transition_groups
     }
 
-    fn group_learner<'a>(&'a self, _storage: &'a LDDManagerRef) -> Option<crate::NoLearner> {
+    fn group_learner<'a>(&'a self, _storage: &'a B) -> Option<crate::NoLearner> {
         None
     }
 }
 
 /// A transition group read from a Sylvan file.
-pub struct SylvanTransitionGroup {
-    relation: LDDFunction,
-    meta: LDDFunction,
+pub struct SylvanTransitionGroup<B: LddBackend = OxiddBackend> {
+    relation: B::Ldd,
+    meta: B::Ldd,
     read_proj: Vec<u32>,
     write_proj: Vec<u32>,
 }
 
-impl SylvanTransitionGroup {
+impl<B: LddBackend> SylvanTransitionGroup<B> {
     /// Creates a new Sylvan transition group.
-    pub fn new(relation: LDDFunction, meta: LDDFunction, read_proj: Vec<u32>, write_proj: Vec<u32>) -> Self {
+    pub fn new(relation: B::Ldd, meta: B::Ldd, read_proj: Vec<u32>, write_proj: Vec<u32>) -> Self {
         Self {
             relation,
             meta,
@@ -127,8 +128,8 @@ impl SylvanTransitionGroup {
     }
 }
 
-impl TransitionGroup for SylvanTransitionGroup {
-    fn relation(&self) -> &LDDFunction {
+impl<B: LddBackend> TransitionGroup<B> for SylvanTransitionGroup<B> {
+    fn relation(&self) -> &B::Ldd {
         &self.relation
     }
 
@@ -144,12 +145,12 @@ impl TransitionGroup for SylvanTransitionGroup {
         None
     }
 
-    fn meta(&self) -> &LDDFunction {
+    fn meta(&self) -> &B::Ldd {
         &self.meta
     }
 }
 
-impl fmt::Debug for SylvanTransitionGroup {
+impl<B: LddBackend> fmt::Debug for SylvanTransitionGroup<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SylvanTransitionGroup")
             .field("read_proj", &self.read_proj)
@@ -159,12 +160,12 @@ impl fmt::Debug for SylvanTransitionGroup {
 }
 
 /// A reader for LDDs in the Sylvan .ldd format.
-pub struct SylvanReader {
+pub struct SylvanReader<L> {
     /// Assigns nodes to every index, where Sylvan also uses 0 and 1 for the terminals.
-    nodes: RawLddTable,
+    nodes: RawLddTable<L>,
 }
 
-impl SylvanReader {
+impl<L: Clone + Eq + std::hash::Hash> SylvanReader<L> {
     pub fn new() -> Self {
         Self {
             nodes: RawLddTable::new(),
@@ -172,7 +173,11 @@ impl SylvanReader {
     }
 
     /// Returns an LDD read from the given stream in the Sylvan format.
-    pub fn read_ldd<R: Read>(&mut self, manager: &LDDManagerRef, stream: &mut R) -> Result<LDDFunction, MercError> {
+    pub fn read_ldd<O: LddOps<Ldd = L> + ?Sized, R: Read>(
+        &mut self,
+        manager: &O,
+        stream: &mut R,
+    ) -> Result<L, MercError> {
         let count = read_u64(stream)?;
 
         for _ in 0..count {
@@ -203,7 +208,7 @@ impl SylvanReader {
     }
 }
 
-impl Default for SylvanReader {
+impl<L: Clone + Eq + std::hash::Hash> Default for SylvanReader<L> {
     fn default() -> Self {
         Self::new()
     }
@@ -229,19 +234,18 @@ pub fn read_u64<R: Read>(stream: &mut R) -> Result<u64, MercError> {
 mod test {
     use merc_utilities::Timing;
 
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
+    use crate::LddBackend;
     use crate::reachability;
+    use crate::test_backends::backend_tests;
 
     use super::read_sylvan;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Miri is too slow
-    fn test_load_anderson_4() {
-        let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+    backend_tests!(test_load_anderson_4 => check_load_anderson_4);
+
+    fn check_load_anderson_4<B: LddBackend>(backend: &B) {
         let bytes = include_bytes!("../../../../../examples/ldd/anderson.4.ldd");
-        let lts = read_sylvan(&ldd_manager, &mut &bytes[..]).expect("Loading should work correctly");
-        reachability(&ldd_manager, &lts, &Timing::new()).expect("Reachability should work correctly");
+        let lts = read_sylvan(backend, &mut &bytes[..]).expect("Loading should work correctly");
+        reachability(backend, &lts, &Timing::new()).expect("Reachability should work correctly");
     }
 
     #[test]
@@ -249,9 +253,12 @@ mod test {
     #[cfg_attr(windows, ignore)] // collision.4.ldd's reachability recursion overflows Windows' smaller default stack
     #[cfg(not(debug_assertions))]
     fn test_load_collision_4() {
+        use crate::LDD_CACHE_CAPACITY;
+        use crate::LDD_NODE_CAPACITY;
+
         let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY * 20, LDD_CACHE_CAPACITY * 20, 1);
         let bytes = include_bytes!("../../../../../examples/ldd/collision.4.ldd");
-        let mut lts = read_sylvan(&ldd_manager, &mut &bytes[..]).expect("Loading should work correctly");
+        let lts = read_sylvan(&ldd_manager, &mut &bytes[..]).expect("Loading should work correctly");
         reachability(&ldd_manager, &lts, &Timing::new()).expect("Reachability should work correctly");
     }
 }

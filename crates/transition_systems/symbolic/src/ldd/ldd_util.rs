@@ -1,22 +1,21 @@
 use std::cmp::Ordering;
+use std::hash::Hash;
 
 use merc_utilities::MercError;
 use oxidd::Function;
 use oxidd::InnerNode;
 use oxidd::LevelNo;
 use oxidd::Manager;
-use oxidd::ManagerRef;
 use oxidd::Node;
 use oxidd::NodeID;
 use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
 use oxidd::util::AllocResult;
 use oxidd_core::LevelView;
-use oxidd_rules_ldd::LDDTerminal;
 use rustc_hash::FxHashMap;
 
-use crate::height;
+use crate::LddBackend;
+use crate::LddOps;
+use crate::Value;
 
 /// Computes the interleaved cartesian product `{ a₀b₀a₁b₁… | a ∈ set_a, b ∈ set_b }`.
 ///
@@ -34,77 +33,54 @@ use crate::height;
 /// where `⊤` is the singleton set containing only the empty vector and `∅` is
 /// the empty set. Note the down-branch swaps `a` and `b`: each level of the
 /// result takes its value from whichever operand is "in front", which is what
-/// produces the interleaving.
-///
-/// [`LDDFunction::make_node`] does not apply the LDD reduction rule (unlike
-/// Sylvan's `lddmc_makenode`), so this function must apply it itself: a node
-/// whose `down` branch became empty is not a valid node and collapses to its
-/// `right` sibling.
-pub fn merge(manager: &LDDManagerRef, a: &LDDFunction, b: &LDDFunction) -> AllocResult<LDDFunction> {
-    manager.with_manager_shared(|m| {
-        let mut cache = FxHashMap::default();
-        let mut relevel_cache = FxHashMap::default();
-        merge_rec(m, 0, a, b, &mut cache, &mut relevel_cache)
-    })
+/// produces the interleaving. [`LddOps::make_node`] applies the reduction rule, so
+/// a node whose `down` branch became empty collapses to its `right` sibling.
+pub fn merge<B: LddBackend>(backend: &B, a: &B::Ldd, b: &B::Ldd) -> Result<B::Ldd, MercError> {
+    backend.reserve_levels(backend.height(a) + backend.height(b));
+    backend.with_ops(|ops| merge_rec(ops, 0, a, b, &mut FxHashMap::default()))
 }
 
-/// Recursive implementation of [merge], producing an LDD that resides at `level`.
-fn merge_rec(
-    manager: &LddManager<'_>,
-    level: LevelNo,
-    a: &LDDFunction,
-    b: &LDDFunction,
-    cache: &mut FxHashMap<(NodeID, NodeID), LDDFunction>,
-    relevel_cache: &mut FxHashMap<(NodeID, LevelNo), LDDFunction>,
-) -> AllocResult<LDDFunction> {
-    let a_edge = a.as_edge(manager);
-    let b_edge = b.as_edge(manager);
-    let a_node = manager.get_node(a_edge);
-    let b_node = manager.get_node(b_edge);
-    if a_node.is_terminal(&LDDTerminal::True) {
-        return relevel(manager, b, level, relevel_cache);
+/// The results of [merge_rec], keyed by its operands and level.
+type MergeCache<L> = FxHashMap<(L, L, usize), L>;
+
+/// Recursive implementation of [merge], producing an LDD whose root resides at `level`.
+fn merge_rec<O: LddOps + ?Sized>(
+    ops: &O,
+    level: usize,
+    a: &O::Ldd,
+    b: &O::Ldd,
+    cache: &mut MergeCache<O::Ldd>,
+) -> Result<O::Ldd, MercError> {
+    if ops.is_empty(a) || ops.is_empty(b) {
+        return Ok(ops.empty_set());
     }
-    if b_node.is_terminal(&LDDTerminal::True) {
-        return relevel(manager, a, level, relevel_cache);
-    }
-    if a_node.is_terminal(&LDDTerminal::Empty) || b_node.is_terminal(&LDDTerminal::Empty) {
-        return Ok(LDDFunction::empty_set(manager));
+    // Both are non-empty, so a terminal is the empty vector.
+    let Some((value, down, right)) = ops.node(a) else {
+        return ops.relevel(b, level);
+    };
+    if ops.node(b).is_none() {
+        return ops.relevel(a, level);
     }
 
-    let key = (a_edge.node_id(), b_edge.node_id());
+    let key = (a.clone(), b.clone(), level);
     if let Some(cached) = cache.get(&key) {
         return Ok(cached.clone());
     }
 
-    let (value, down, right) = node_of(manager, a).expect("checked above: neither the empty set nor the empty vector");
-
-    let down_result = merge_rec(manager, level + 1, b, &down, cache, relevel_cache)?;
-    let right_result = merge_rec(manager, level, &right, b, cache, relevel_cache)?;
-
-    let down_is_empty = manager
-        .get_node(down_result.as_edge(manager))
-        .is_terminal(&LDDTerminal::Empty);
-    let result = if down_is_empty {
-        // A node with an empty `down` branch is not canonical; it collapses to `right`.
-        right_result
-    } else {
-        LDDFunction::make_node(manager, level, value, &down_result, &right_result)?
-    };
+    let down_result = merge_rec(ops, level + 1, b, &down, cache)?;
+    let right_result = merge_rec(ops, level, &right, b, cache)?;
+    let result = ops.make_node(level, value, &down_result, &right_result)?;
 
     cache.insert(key, result.clone());
     Ok(result)
 }
 
-/// Rebuilds `set` such that it resides at `level`, or returns it as is when it already does.
+/// Rebuilds `set` such that it resides at `level`, or returns it as is when it already does. This is
+/// [`LddOps::relevel`] for OxiDD, whose levels must exist.
 ///
 /// Nodes do not store their level, but they are stored per level, so a sub-LDD
 /// that is reused at a different depth must be rebuilt to remain canonical.
-fn relevel(
-    manager: &LddManager<'_>,
-    set: &LDDFunction,
-    level: LevelNo,
-    cache: &mut FxHashMap<(NodeID, LevelNo), LDDFunction>,
-) -> AllocResult<LDDFunction> {
+pub(crate) fn relevel(manager: &LddManager<'_>, set: &LDDFunction, level: LevelNo) -> AllocResult<LDDFunction> {
     let Node::Inner(node) = manager.get_node(set.as_edge(manager)) else {
         return Ok(set.clone());
     };
@@ -120,10 +96,10 @@ fn relevel(
         return Ok(LDDFunction::from_edge(manager, edge));
     }
 
-    relevel_rec(manager, set, level, cache)
+    relevel_rec(manager, set, level, &mut FxHashMap::default())
 }
 
-/// Recursive implementation of [relevel] that rebuilds every node of `set` at `level`, sharing `cache` between calls.
+/// Recursive implementation of [relevel] that rebuilds every node of `set` at `level`.
 fn relevel_rec(
     manager: &LddManager<'_>,
     set: &LDDFunction,
@@ -147,7 +123,7 @@ fn relevel_rec(
     Ok(result)
 }
 
-/// The manager of [LDDFunction], as borrowed by [ManagerRef::with_manager_shared].
+/// The manager of [LDDFunction], as borrowed by [oxidd::ManagerRef::with_manager_shared].
 pub(crate) type LddManager<'id> = <LDDFunction as Function>::Manager<'id>;
 
 /// Returns the `(value, down, right)` triple of the root node of `set`, or `None` if `set` is a terminal.
@@ -176,14 +152,22 @@ pub(crate) fn node_of(manager: &LddManager<'_>, set: &LDDFunction) -> Option<(Va
 /// [RawLddTable::push]ed node obtains the next index. Nodes are only constructed by
 /// [RawLddTable::build], at which point their level is known. A node can be shared
 /// between LDDs whose vectors differ in length, and is then constructed once per level.
-#[derive(Default)]
-pub struct RawLddTable {
+pub struct RawLddTable<L> {
     /// The (value, down, right) triples of the inner nodes, starting at index 2.
     nodes: Vec<(Value, usize, usize)>,
-    cache: FxHashMap<(usize, LevelNo), LDDFunction>,
+    cache: FxHashMap<(usize, usize), L>,
 }
 
-impl RawLddTable {
+impl<L> Default for RawLddTable<L> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            cache: FxHashMap::default(),
+        }
+    }
+}
+
+impl<L: Clone + Eq + Hash> RawLddTable<L> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -208,23 +192,23 @@ impl RawLddTable {
     }
 
     /// Constructs the LDD at `index`, residing at level 0.
-    pub fn build(&mut self, manager: &LDDManagerRef, index: usize) -> Result<LDDFunction, MercError> {
+    pub fn build<O: LddOps<Ldd = L> + ?Sized>(&mut self, ops: &O, index: usize) -> Result<L, MercError> {
         if index >= self.len() {
             return Err(format!("Read invalid ldd index {index}, length {}", self.len()).into());
         }
 
-        Ok(self.build_at(manager, 0, index)?)
+        self.build_at(ops, 0, index)
     }
 
     /// Constructs the LDD at `index`, residing at `level`.
-    fn build_at(&mut self, manager: &LDDManagerRef, level: LevelNo, index: usize) -> AllocResult<LDDFunction> {
+    fn build_at<O: LddOps<Ldd = L> + ?Sized>(&mut self, ops: &O, level: usize, index: usize) -> Result<L, MercError> {
         // Walk the `right` sibling chain iteratively instead of recursing on it.
         let mut chain = Vec::new();
         let mut current = index;
         let mut result = loop {
             match current {
-                0 => break manager.with_manager_shared(LDDFunction::empty_set),
-                1 => break manager.with_manager_shared(LDDFunction::empty_vector),
+                0 => break ops.empty_set(),
+                1 => break ops.empty_vector(),
                 _ => {
                     if let Some(cached) = self.cache.get(&(current, level)) {
                         break cached.clone();
@@ -237,8 +221,8 @@ impl RawLddTable {
 
         for index in chain.into_iter().rev() {
             let (value, down, _) = self.nodes[index - 2];
-            let down = self.build_at(manager, level + 1, down)?;
-            result = manager.with_manager_shared(|m| LDDFunction::make_node(m, level, value, &down, &result))?;
+            let down = self.build_at(ops, level + 1, down)?;
+            result = ops.make_node(level, value, &down, &result)?;
             self.cache.insert((index, level), result.clone());
         }
 
@@ -251,34 +235,31 @@ impl RawLddTable {
 /// `level` must be less than the length of every vector in `set` (checked once, up front, in
 /// debug builds); every caller derives it from a valid position in the state vector, so this
 /// should never trip in practice.
-pub fn fix_element(manager: &LDDManagerRef, set: &LDDFunction, level: usize, value: Value) -> AllocResult<LDDFunction> {
+pub fn fix_element<O: LddOps + ?Sized>(ops: &O, set: &O::Ldd, level: usize, value: Value) -> Result<O::Ldd, MercError> {
     debug_assert!(
-        set.is_empty() || level < height(manager, set),
+        ops.is_empty(set) || level < ops.height(set),
         "fix_element: level {level} is out of range for a set of height {}",
-        height(manager, set)
+        ops.height(set)
     );
-    fix_element_rec(manager, 0, set, level, value)
+    fix_element_rec(ops, 0, set, level, value)
 }
 
 /// Recursive implementation of [fix_element] for a `set` that resides at `depth`.
-fn fix_element_rec(
-    manager: &LDDManagerRef,
-    depth: LevelNo,
-    set: &LDDFunction,
+fn fix_element_rec<O: LddOps + ?Sized>(
+    ops: &O,
+    depth: usize,
+    set: &O::Ldd,
     level: usize,
     value: Value,
-) -> AllocResult<LDDFunction> {
+) -> Result<O::Ldd, MercError> {
     if level == 0 {
         let mut current = set.clone();
         loop {
-            match current.node() {
-                None => return Ok(manager.with_manager_shared(LDDFunction::empty_set)),
+            match ops.node(&current) {
+                None => return Ok(ops.empty_set()),
                 Some((v, down, right)) => match v.cmp(&value) {
-                    Ordering::Equal => {
-                        let empty = manager.with_manager_shared(LDDFunction::empty_set);
-                        return manager.with_manager_shared(|m| LDDFunction::make_node(m, depth, value, &down, &empty));
-                    }
-                    Ordering::Greater => return Ok(manager.with_manager_shared(LDDFunction::empty_set)),
+                    Ordering::Equal => return ops.make_node(depth, value, &down, &ops.empty_set()),
+                    Ordering::Greater => return Ok(ops.empty_set()),
                     Ordering::Less => current = right,
                 },
             }
@@ -287,117 +268,94 @@ fn fix_element_rec(
         // Walk the `right` sibling chain iteratively instead of recursing on it.
         let mut kept = Vec::new();
         let mut current = set.clone();
-        loop {
-            match current.node() {
-                // `set` ran out of levels before reaching `level` (it is ∅, or `level` was past the
-                // end of its vectors): there is no element at `level` to match, so the result is ∅.
-                None => break,
-                Some((v, down, right)) => {
-                    let new_down = fix_element_rec(manager, depth + 1, &down, level - 1, value)?;
-                    if !new_down.is_empty() {
-                        kept.push((v, new_down));
-                    }
-                    current = right;
-                }
-            }
+        // `set` can run out of levels before reaching `level` (it is ∅, or `level` was past the
+        // end of its vectors): there is no element at `level` to match, so the result is ∅.
+        while let Some((v, down, right)) = ops.node(&current) {
+            kept.push((v, fix_element_rec(ops, depth + 1, &down, level - 1, value)?));
+            current = right;
         }
 
-        let mut result = manager.with_manager_shared(LDDFunction::empty_set);
+        // `make_node` drops the values whose `down` became empty.
+        let mut result = ops.empty_set();
         for (v, new_down) in kept.into_iter().rev() {
-            result = manager.with_manager_shared(|m| LDDFunction::make_node(m, depth, v, &new_down, &result))?;
+            result = ops.make_node(depth, v, &new_down, &result)?;
         }
         Ok(result)
     }
 }
 
 /// Returns an LDD containing all elements of the given iterator over vectors.
-pub fn from_iter<'a, I>(manager: &LDDManagerRef, iter: I) -> LDDFunction
+pub fn from_iter<'a, O, I>(ops: &O, iter: I) -> Result<O::Ldd, MercError>
 where
+    O: LddOps + ?Sized,
     I: Iterator<Item = &'a Vec<Value>>,
 {
-    let mut result = manager.with_manager_shared(LDDFunction::empty_set);
-
+    let mut result = ops.empty_set();
     for vector in iter {
-        let single = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, vector))
-            .expect("Failed to create a singleton");
-        result = result.union(&single).expect("Failed to compute the union");
+        result = ops.union_cube(&result, vector)?;
     }
-
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-    use oxidd::ldd::LDDFunction;
-
     use merc_utilities::random_test;
 
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
-    use crate::LddLenCache;
+    use crate::LddBackend;
     use crate::from_iter;
-    use crate::ldd_len;
     use crate::random_vector_set;
+    use crate::test_backends::backend_tests;
 
     use super::fix_element;
     use super::merge;
 
+    backend_tests!(
+        test_random_intersect => check_random_intersect,
+        test_random_merge => check_random_merge,
+        test_random_fix_element => check_random_fix_element,
+        test_fix_element_empty_set => check_fix_element_empty_set,
+    );
+
     /// The number of vectors in `ldd`, which is small enough for every test in this module to be exact.
-    fn count(ldd: &LDDFunction) -> usize {
-        ldd_len(ldd, &mut LddLenCache::new())
+    fn count<B: LddBackend>(backend: &B, ldd: &B::Ldd) -> usize {
+        backend
+            .len_cached(ldd, &mut Default::default())
             .exact()
             .expect("the count of a test set is exact") as usize
     }
 
-    /// Cross-checks [`LDDFunction::intersect`] against a `HashSet` reference implementation.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_intersect() {
+    /// Cross-checks the intersection against a `HashSet` reference implementation.
+    fn check_random_intersect<B: LddBackend>(backend: &B) {
         random_test(100, |rng| {
-            let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-            manager.with_manager_exclusive(|m| {
-                m.add_vars(3);
-            });
-
             let a = random_vector_set(rng, 8, 3, 5);
             let b = random_vector_set(rng, 8, 3, 5);
 
-            let ldd_a = from_iter(&manager, a.iter());
-            let ldd_b = from_iter(&manager, b.iter());
+            let ldd_a = from_iter(backend, a.iter()).unwrap();
+            let ldd_b = from_iter(backend, b.iter()).unwrap();
 
-            let result = ldd_a.intsec(&ldd_b).unwrap();
+            let result = backend.intersection(&ldd_a, &ldd_b).unwrap();
             let expected: HashSet<Vec<u32>> = a.intersection(&b).cloned().collect();
 
-            assert_eq!(count(&result), expected.len());
+            assert_eq!(count(backend, &result), expected.len());
             for vector in &expected {
-                assert!(crate::element_of(&manager, vector, &result), "missing {vector:?}");
+                assert!(backend.contains(&result, vector), "missing {vector:?}");
             }
         })
     }
 
     /// Cross-checks [merge] against a `HashSet` reference implementation of the
     /// interleaved cartesian product.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_merge() {
+    fn check_random_merge<B: LddBackend>(backend: &B) {
         random_test(100, |rng| {
-            let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-            manager.with_manager_exclusive(|m| {
-                m.add_vars(6);
-            });
-
             let a = random_vector_set(rng, 8, 3, 5);
             let b = random_vector_set(rng, 8, 3, 5);
 
-            let ldd_a = from_iter(&manager, a.iter());
-            let ldd_b = from_iter(&manager, b.iter());
+            let ldd_a = from_iter(backend, a.iter()).unwrap();
+            let ldd_b = from_iter(backend, b.iter()).unwrap();
 
-            let result = merge(&manager, &ldd_a, &ldd_b).unwrap();
+            let result = merge(backend, &ldd_a, &ldd_b).unwrap();
 
             let mut expected: HashSet<Vec<u32>> = HashSet::new();
             for va in &a {
@@ -411,42 +369,29 @@ mod tests {
                 }
             }
 
-            assert_eq!(count(&result), expected.len());
+            assert_eq!(count(backend, &result), expected.len());
             for vector in &expected {
-                assert!(crate::element_of(&manager, vector, &result), "missing {vector:?}");
+                assert!(backend.contains(&result, vector), "missing {vector:?}");
             }
         })
     }
 
     /// Cross-checks [fix_element] against a `HashSet` reference implementation.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_fix_element() {
+    fn check_random_fix_element<B: LddBackend>(backend: &B) {
         random_test(100, |rng| {
-            let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-            manager.with_manager_exclusive(|m| {
-                m.add_vars(5);
-            });
-
             let length = 5;
             let max_value = 5;
             let set = random_vector_set(rng, 32, length, max_value);
-            let ldd = from_iter(&manager, set.iter());
+            let ldd = from_iter(backend, set.iter()).unwrap();
 
             for level in 0..length {
                 for value in 0..max_value {
-                    let result = fix_element(&manager, &ldd, level, value).unwrap();
+                    let result = fix_element(backend, &ldd, level, value).unwrap();
                     let expected: HashSet<Vec<u32>> = set.iter().filter(|v| v[level] == value).cloned().collect();
 
-                    assert_eq!(
-                        count(&result),
-                        expected.len(),
-                        "level {level}, value {value}: {:?} vs {:?}",
-                        count(&result),
-                        expected.len()
-                    );
+                    assert_eq!(count(backend, &result), expected.len(), "level {level}, value {value}");
                     for vector in &expected {
-                        assert!(crate::element_of(&manager, vector, &result), "missing {vector:?}");
+                        assert!(backend.contains(&result, vector), "missing {vector:?}");
                     }
                 }
             }
@@ -455,15 +400,11 @@ mod tests {
 
     /// [`fix_element`] on the empty set must return the empty set regardless of `level`, not the
     /// terminal it happens to bottom out on.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_fix_element_empty_set() {
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-        let empty = manager.with_manager_shared(LDDFunction::empty_set);
-
+    fn check_fix_element_empty_set<B: LddBackend>(backend: &B) {
+        let empty = backend.empty_set();
         for level in 0..5 {
-            let result = fix_element(&manager, &empty, level, 0).unwrap();
-            assert!(result.is_empty(), "level {level}: expected the empty set");
+            let result = fix_element(backend, &empty, level, 0).unwrap();
+            assert!(backend.is_empty(&result), "level {level}: expected the empty set");
         }
     }
 }

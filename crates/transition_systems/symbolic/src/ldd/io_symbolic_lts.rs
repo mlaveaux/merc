@@ -3,6 +3,14 @@ use std::io::BufWriter;
 use std::io::Read;
 use std::io::Write;
 
+use crate::BinaryLddReader;
+use crate::BinaryLddWriter;
+use crate::LddBackend;
+use crate::SummandGroup;
+use crate::SymbolicLPS;
+use crate::SymbolicLTS;
+use crate::SymbolicLts;
+use crate::TransitionGroup;
 use log::debug;
 use log::info;
 use merc_aterm::ATerm;
@@ -21,18 +29,6 @@ use merc_io::BitStreamWrite;
 use merc_lts::LtsAction;
 use merc_lts::LtsMultiAction;
 use merc_utilities::MercError;
-use oxidd::LevelNo;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDManagerRef;
-
-use crate::BinaryLddReader;
-use crate::BinaryLddWriter;
-use crate::SummandGroup;
-use crate::SymbolicLPS;
-use crate::SymbolicLTS;
-use crate::SymbolicLts;
-use crate::TransitionGroup;
 
 /// Reads a symbolic LTS from a binary stream in the mCRL2 `.sym` format.
 ///
@@ -70,10 +66,10 @@ use crate::TransitionGroup;
 ///
 /// The LDDs are stored in the format of `BinaryLddReader`, which shares the bit stream with the
 /// ATerms. Copy nodes are not supported, so a stream that contains one is rejected.
-pub fn read_symbolic_lts<R: Read>(
-    manager: &LDDManagerRef,
+pub fn read_symbolic_lts<B: LddBackend, R: Read>(
+    manager: &B,
     reader: R,
-) -> Result<SymbolicLts<LtsMultiAction<LtsAction>>, MercError> {
+) -> Result<SymbolicLts<LtsMultiAction<LtsAction>, B>, MercError> {
     info!("Reading symbolic LTS in the mCRL2 symbolic format...");
 
     let aterm_stream = BinaryATermReader::new(BufReader::new(reader))?;
@@ -89,9 +85,7 @@ pub fn read_symbolic_lts<R: Read>(
 
     // The relations are the longest vectors: a read and a write value per parameter, followed by the
     // action label.
-    manager.with_manager_exclusive(|m| {
-        m.add_vars((2 * process_parameters.len() as LevelNo + 1).saturating_sub(m.num_levels()));
-    });
+    manager.reserve_levels(2 * process_parameters.len() + 1);
 
     let initial_state = stream.read_ldd(manager)?;
     let states = stream.read_ldd(manager)?;
@@ -172,10 +166,10 @@ pub fn read_symbolic_lts<R: Read>(
 
 /// Writes a symbolic LTS to a binary stream in the mCRL2 `.sym` format, see [read_symbolic_lts]
 /// for the structure of the stream.
-pub fn write_symbolic_lts<W: Write>(
-    manager: &LDDManagerRef,
+pub fn write_symbolic_lts<B: LddBackend, W: Write>(
+    manager: &B,
     writer: W,
-    lts: &SymbolicLts<LtsMultiAction<LtsAction>>,
+    lts: &SymbolicLts<LtsMultiAction<LtsAction>, B>,
 ) -> Result<(), MercError> {
     info!("Writing symbolic LTS in the mCRL2 symbolic format...");
 
@@ -242,37 +236,35 @@ mod tests {
     use merc_utilities::random_test;
     use merc_utilities::test_logger;
 
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
+    use crate::LddBackend;
     use crate::SymbolicLPS;
     use crate::SymbolicLTS;
     use crate::TransitionGroup;
     use crate::random_symbolic_lts;
+    use crate::test_backends::backend_tests;
 
     use super::read_symbolic_lts;
     use super::write_symbolic_lts;
 
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn test_read_symbolic_lts_wms_sym() {
+    backend_tests!(
+        test_read_symbolic_lts_wms_sym => check_read_symbolic_lts_wms_sym,
+        test_random_symbolic_lts_io => check_random_symbolic_lts_io,
+    );
+
+    fn check_read_symbolic_lts_wms_sym<B: LddBackend>(backend: &B) {
         test_logger();
         let input = include_bytes!("../../../../../examples/lts/WMS.sym");
-
-        let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-        let _lts = read_symbolic_lts(&ldd_manager, &input[..]).unwrap();
+        let _lts = read_symbolic_lts(backend, &input[..]).unwrap();
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_symbolic_lts_io() {
+    fn check_random_symbolic_lts_io<B: LddBackend>(backend: &B) {
         random_test(20, |rng| {
-            let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-            let lts = random_symbolic_lts(rng, &ldd_manager, 5, 3).unwrap();
+            let lts = random_symbolic_lts(rng, backend, 5, 3).unwrap();
 
             let mut buffer: Vec<u8> = Vec::new();
-            write_symbolic_lts(&ldd_manager, &mut buffer, &lts).unwrap();
+            write_symbolic_lts(backend, &mut buffer, &lts).unwrap();
 
-            let result = read_symbolic_lts(&ldd_manager, &buffer[..]).unwrap();
+            let result = read_symbolic_lts(backend, &buffer[..]).unwrap();
 
             assert!(lts.states() == result.states());
             assert!(lts.initial_state() == result.initial_state());

@@ -1,7 +1,6 @@
 use log::debug;
 use log::info;
 use log::trace;
-use oxidd::ldd::LDDManagerRef;
 use rustc_hash::FxBuildHasher;
 use rustc_hash::FxHashSet;
 use streaming_iterator::StreamingIterator;
@@ -13,12 +12,11 @@ use merc_lts::LtsBuilder;
 use merc_lts::StateIndex;
 use merc_utilities::MercError;
 
-use crate::LddLenCache;
+use crate::LddBackend;
 use crate::SymbolicLTS;
 use crate::TransitionGroup;
 use crate::height;
 use crate::iter;
-use crate::ldd_len;
 
 /// Converts a symbolic LDD LTS to an explicit LTS.
 ///
@@ -31,9 +29,9 @@ use crate::ldd_len;
 /// [`TransitionGroup::action_label_index`]). The transitions of a group without
 /// one are all labelled with the first of [`SymbolicLTS::action_labels`], which
 /// is then the single default label provided by the caller.
-pub fn convert_symbolic_lts<B, L>(manager: &LDDManagerRef, output: &mut B, lts: &L) -> Result<B::LTS, MercError>
+pub fn convert_symbolic_lts<B, L>(manager: &L::Backend, output: &mut B, lts: &L) -> Result<B::LTS, MercError>
 where
-    L: SymbolicLTS<Backend = LDDManagerRef>,
+    L: SymbolicLTS,
     B: LtsBuilder<L::Label>,
 {
     // Compute for every read and write index its position in the transition vector.
@@ -41,7 +39,7 @@ where
     let mut write_positions = Vec::new();
 
     for group in lts.transition_groups() {
-        let (rpos, wpos) = compute_positions(group);
+        let (rpos, wpos) = compute_positions::<L::Backend, _>(group);
 
         read_positions.push(rpos);
         write_positions.push(wpos);
@@ -55,7 +53,7 @@ where
     }
 
     // Total number of states for progress reporting.
-    let total_number_of_states = ldd_len(lts.states(), &mut LddLenCache::new()).as_f64() as usize;
+    let total_number_of_states = manager.len_cached(lts.states(), &mut Default::default()).as_f64() as usize;
     info!(
         "Converting symbolic LTS to explicit LTS with {} states",
         LargeFormatter(total_number_of_states)
@@ -76,7 +74,7 @@ where
 
     // All states have been explored, so add them to the discovered set immediately.
     let mut discovered: IndexedSet<Vec<u32>, FxBuildHasher> = IndexedSet::new();
-    let mut all_states_iter = iter(lts.states());
+    let mut all_states_iter = iter(manager, lts.states());
     while let Some(state) = all_states_iter.next() {
         let (_, inserted) = discovered.insert(state.clone());
         debug_assert!(inserted, "State space contains duplicate states");
@@ -102,7 +100,7 @@ where
     // Avoid reallocations.
     let mut target = vec![0u32; height(manager, lts.states())];
 
-    let mut state_iter = iter(lts.states());
+    let mut state_iter = iter(manager, lts.states());
     let mut pos: usize = 0;
 
     while let Some(state) = state_iter.next() {
@@ -113,7 +111,7 @@ where
 
         // Apply every transition group to this state.
         for (group_index, group) in lts.transition_groups().iter().enumerate() {
-            let mut iter_transitions = iter(group.relation());
+            let mut iter_transitions = iter(manager, group.relation());
             'skip: while let Some(transition) = iter_transitions.next() {
                 // Try to match the read parameters of this vector.
                 for (index, i) in group.read_indices().iter().enumerate() {
@@ -168,7 +166,7 @@ where
     }
 
     // Find the initial state.
-    let mut state_iter = iter(lts.initial_state());
+    let mut state_iter = iter(manager, lts.initial_state());
     let initial_state = state_iter.next().ok_or("Symbolic LTS has no initial state")?;
 
     let initial_state_index = discovered
@@ -179,7 +177,7 @@ where
 }
 
 /// Computes the positions of the read and write indices in the transition vector.
-fn compute_positions<G: TransitionGroup>(group: &G) -> (Vec<usize>, Vec<usize>) {
+fn compute_positions<B: LddBackend, G: TransitionGroup<B>>(group: &G) -> (Vec<usize>, Vec<usize>) {
     // Ensure indices are non-decreasing; merge relies on sorted inputs.
     debug_assert!(group.read_indices().is_sorted(), "read_indices must be sorted");
     debug_assert!(group.write_indices().is_sorted(), "write_indices must be sorted");
@@ -222,26 +220,24 @@ mod tests {
     use merc_lts::LtsBuilderMem;
     use merc_utilities::test_logger;
 
-    use crate::LDD_CACHE_CAPACITY;
-    use crate::LDD_NODE_CAPACITY;
+    use crate::LddBackend;
     use crate::read_symbolic_lts;
+    use crate::test_backends::backend_tests;
 
     use super::convert_symbolic_lts;
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_convert_symbolic_lts() {
+    backend_tests!(test_convert_symbolic_lts => check_convert_symbolic_lts);
+
+    fn check_convert_symbolic_lts<B: LddBackend>(manager: &B) {
         test_logger();
 
         let input = include_bytes!("../../../../../examples/lts/abp.sym");
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-        let symbolic_lts = read_symbolic_lts(&manager, &input[..]).unwrap();
+        let symbolic_lts = read_symbolic_lts(manager, &input[..]).unwrap();
 
         let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
-        let lts = convert_symbolic_lts(&manager, &mut builder, &symbolic_lts).unwrap();
+        let lts = convert_symbolic_lts(manager, &mut builder, &symbolic_lts).unwrap();
 
-        debug_assert_eq!(lts.num_of_states(), 74);
-        debug_assert_eq!(lts.num_of_transitions(), 92);
+        assert_eq!(lts.num_of_states(), 74);
+        assert_eq!(lts.num_of_transitions(), 92);
     }
 }

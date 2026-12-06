@@ -295,6 +295,28 @@ impl Sylvan {
         Ldd::new(LDD_TRUE)
     }
 
+    /// Returns the set with the node `(value, down, right)` as its root: the vectors `value · d` for
+    /// every `d` in `down`, and the vectors of `right`. When `down` is empty this is `right`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `right` is the empty vector, or when the value of its root is not larger than `value`.
+    pub fn make_node(&self, value: Value, down: &Ldd, right: &Ldd) -> Ldd {
+        assert!(
+            right.id != LDD_TRUE,
+            "the right sibling of a node cannot be the empty vector"
+        );
+        if let Some((right_value, _, _)) = right.node() {
+            assert!(
+                value < right_value,
+                "the right sibling must start with a larger value than {value}, but starts with {right_value}"
+            );
+        }
+        // SAFETY: Both children are protected by `down` and `right`, and the checks above are the
+        // preconditions of `lddmc_makenode`.
+        run(|| unsafe { ffi::lddmc_makenode(value, down.id, right.id) })
+    }
+
     /// Returns the set `{ vector }`.
     pub fn singleton(&self, vector: &[Value]) -> Ldd {
         let mut values = vector.to_vec();
@@ -642,6 +664,26 @@ mod tests {
         assert_eq!(value, 1);
         assert_eq!(vectors(&down), vec![vec![2], vec![3]]);
         assert!(right.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_make_node() {
+        let sylvan = sylvan();
+        let tail = sylvan.singleton(&[5]).union(&sylvan.singleton(&[6]));
+        let right = sylvan.singleton(&[3, 7]);
+        let node = sylvan.make_node(2, &tail, &right);
+        assert_eq!(
+            node,
+            sylvan
+                .singleton(&[2, 5])
+                .union(&sylvan.singleton(&[2, 6]))
+                .union(&right)
+        );
+
+        // An empty `down` reduces to the right sibling.
+        assert_eq!(sylvan.make_node(2, &sylvan.empty_set(), &right), right);
+        assert!(std::panic::catch_unwind(|| sylvan.make_node(4, &tail, &right)).is_err());
     }
 
     #[test]

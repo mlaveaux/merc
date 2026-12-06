@@ -167,6 +167,10 @@ impl LddOps for SylvanBackend {
         set.node()
     }
 
+    fn make_node(&self, _level: usize, value: Value, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {
+        Ok(self.sylvan.make_node(value, down, right))
+    }
+
     fn for_each_vector(&self, set: &Ldd, callback: &mut dyn FnMut(&[Value])) {
         // Sylvan can enumerate directly, which avoids referencing every node on the way.
         set.for_each_vector(callback);
