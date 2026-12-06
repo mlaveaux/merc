@@ -797,7 +797,7 @@ mod tests {
         let int_term: ATerm = ATermInt::new(42).into();
         let list_term: ATerm =
             ATermList::from_double_iter(vec![ATermInt::new(1), ATermInt::new(2)].into_iter()).protect();
-        let term = ATerm::with_args(&f, &[int_term, list_term]).protect();
+        let term = ATerm::with_args(&f, &[int_term, list_term]);
 
         let mut stream: Vec<u8> = Vec::new();
         let mut output_stream = BinaryATermWriter::new(&mut stream).unwrap();

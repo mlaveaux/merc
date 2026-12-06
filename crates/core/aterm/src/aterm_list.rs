@@ -86,7 +86,7 @@ impl<T> ATermList<T> {
     {
         ATermList {
             term: THREAD_TERM_POOL
-                .with(|tp| ATerm::with_args(tp.list_symbol(), &[item.into().copy(), self.term.copy()]).protect()),
+                .with(|tp| ATerm::with_args(tp.list_symbol(), &[item.into().copy(), self.term.copy()])),
             _marker: PhantomData,
         }
     }

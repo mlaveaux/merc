@@ -48,11 +48,9 @@ opaque = [
     "crate::aterm::_::from_string",
     "crate::aterm::_::replace",
     "crate::aterm::_::from",
-    "crate::aterm::_::new",
-    "crate::aterm::_::cast",
 ]
 # `Transmutable` has a generic associated type, which Aeneas does not support.
-exclude = ["crate::transmutable", "crate::aterm::_::inner"]
+exclude = ["crate::transmutable"]
 
 [lints]
 workspace = true

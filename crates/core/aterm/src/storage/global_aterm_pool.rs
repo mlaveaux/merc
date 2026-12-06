@@ -681,7 +681,7 @@ mod tests {
     fn test_symbol_reachable_through_term_survives_collection() {
         let term = {
             let f = Symbol::new("only_reachable_through_term", 1);
-            ATerm::with_args(&f, &[ATerm::constant(&Symbol::new("a", 0))]).protect()
+            ATerm::with_args(&f, &[ATerm::constant(&Symbol::new("a", 0))])
         };
 
         // Collect twice, so the second collection also sees the marks cleared by the first.

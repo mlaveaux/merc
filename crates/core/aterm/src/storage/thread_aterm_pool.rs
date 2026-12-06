@@ -140,6 +140,42 @@ impl ThreadTermPool {
         // We cannot perform garbage collection afterwards since the guard is alive in the return.
         self.trigger_garbage_collection();
 
+        let (index, inserted, guard) = self.create_term_index(symbol, args);
+        let result = self.make_return(index, guard);
+
+        if inserted {
+            self.decrement_garbage_collection_counter();
+        }
+
+        result
+    }
+
+    /// Create a protected term with the given arguments.
+    pub fn create_term_protected<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(
+        &self,
+        symbol: &'b S,
+        args: &'b [T],
+    ) -> ATerm {
+        self.trigger_garbage_collection();
+
+        let (index, inserted, guard) = self.create_term_index(symbol, args);
+        let result = self.protect_guard(guard, &unsafe { ATermRef::from_index(&index) });
+
+        if inserted {
+            // Intentially called after the guard is dropped.
+            self.decrement_garbage_collection_counter();
+        }
+
+        result
+    }
+
+    /// Looks up or inserts the term with the given symbol and arguments, returning its index,
+    /// whether it was inserted, and the read guard that keeps it alive.
+    fn create_term_index<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(
+        &self,
+        symbol: &'b S,
+        args: &'b [T],
+    ) -> (ATermIndex, bool, RecursiveLockReadGuard<'_, GlobalTermPool>) {
         let guard = self.term_pool.read_recursive().expect("Lock poisoned!");
 
         let (index, inserted) = if symbol.arity() <= MAX_FIXED_ARITY {
@@ -159,13 +195,7 @@ impl ThreadTermPool {
             guard.create_term_array(symbol, &arguments)
         };
 
-        let result = self.make_return(index, guard);
-
-        if inserted {
-            self.decrement_garbage_collection_counter();
-        }
-
-        result
+        (index, inserted, guard)
     }
 
     /// Create a term with the given index.
@@ -606,12 +636,7 @@ impl ThreadTermPool {
     }
 
     /// Replace the entry in the protection set with the given term.
-    pub(crate) fn replace(
-        &self,
-        _guard: RecursiveLockReadGuard<'_, GlobalTermPool>,
-        root: ProtectionIndex,
-        term: StablePointer<SharedTerm>,
-    ) {
+    pub(crate) fn replace(&self, _guard: &PoolReadGuard, root: ProtectionIndex, term: StablePointer<SharedTerm>) {
         // Protect the term by adding its index to the protection set
         // SAFETY: If the global term pool is locked, so we can safely access the protection set.
         unsafe { &mut *self.protection_sets.get() }
@@ -625,16 +650,9 @@ impl ThreadTermPool {
         index: ATermIndex,
         guard: RecursiveLockReadGuard<'_, GlobalTermPool>,
     ) -> Return<ATermRef<'static>> {
-        // SAFETY: The guard borrows from `term_pool`. Its implicit `Drop` never runs because
-        // `Return` stores it in a `ManuallyDrop` and releases it through `THREAD_TERM_POOL`,
-        // which panics if the thread-local pool is gone instead of dereferencing a dangling
-        // lock. `Return` is also `!Send`, so it never crosses to another thread.
-        unsafe {
-            Return::new(
-                std::mem::transmute::<RecursiveLockReadGuard<'_, _>, RecursiveLockReadGuard<'static, _>>(guard),
-                ATermRef::from_index(&index),
-            )
-        }
+        // SAFETY: `guard` was taken from `self.term_pool`, the lock of this thread's pool, and
+        // keeps the term at `index` alive for as long as the returned value holds it.
+        unsafe { Return::new(PoolReadGuard::new(guard), ATermRef::from_index(&index)) }
     }
 
     /// The protection set is locked by the global read-write lock
@@ -643,6 +661,42 @@ impl ThreadTermPool {
         let protection_set = unsafe { &mut *self.protection_sets.get() };
 
         ProtectionSetGuard::new(guard, protection_set)
+    }
+}
+
+/// A read guard on the term pool of the current thread, which blocks garbage collection while
+/// it is alive.
+///
+/// The guard borrows the lock of this thread's [ThreadTermPool]. Its own [Drop], which
+/// dereferences that lock, never runs implicitly: the guard is released through
+/// [THREAD_TERM_POOL], which panics if the thread-local pool is already gone instead of
+/// dereferencing a dangling lock.
+pub(crate) struct PoolReadGuard {
+    guard: ManuallyDrop<RecursiveLockReadGuard<'static, GlobalTermPool>>,
+}
+
+impl PoolReadGuard {
+    /// # Safety
+    ///
+    /// The guard must have been taken from the `term_pool` of this thread's [ThreadTermPool].
+    unsafe fn new(guard: RecursiveLockReadGuard<'_, GlobalTermPool>) -> Self {
+        PoolReadGuard {
+            // SAFETY: the guard borrows from the thread-local pool, which outlives it: `Drop`
+            // releases it through `THREAD_TERM_POOL`, and the guard is `!Send`, so it never
+            // reaches another thread.
+            guard: ManuallyDrop::new(unsafe {
+                std::mem::transmute::<RecursiveLockReadGuard<'_, _>, RecursiveLockReadGuard<'static, _>>(guard)
+            }),
+        }
+    }
+}
+
+impl Drop for PoolReadGuard {
+    fn drop(&mut self) {
+        THREAD_TERM_POOL.with(|_| {
+            // SAFETY: `guard` is never used again after this `PoolReadGuard` is dropped.
+            unsafe { ManuallyDrop::drop(&mut self.guard) };
+        });
     }
 }
 
@@ -788,8 +842,7 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         let handle = thread::spawn(move || {
-            let term =
-                ATerm::with_args(&Symbol::new("f_tls", 1), &[ATerm::constant(&Symbol::new("a_tls", 0))]).protect();
+            let term = ATerm::with_args(&Symbol::new("f_tls", 1), &[ATerm::constant(&Symbol::new("a_tls", 0))]);
 
             // SAFETY: the term index is copied while protected and only used for read-only
             // inspection in this regression test.

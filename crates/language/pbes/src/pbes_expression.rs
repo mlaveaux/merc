@@ -176,7 +176,7 @@ mod inner {
 
         #[merc_ignore]
         pub fn not(body: &PbesExpression) -> Self {
-            PBES_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.not, &[body.copy()]).protect().into())
+            PBES_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.not, &[body.copy()]).into())
         }
 
         #[merc_ignore]
@@ -224,7 +224,7 @@ mod inner {
             let name = ATermString::new(name);
             PBES_SYMBOLS.with(|symbols| {
                 let args: &[ATermRef<'_>] = &[name.copy().into(), arguments.copy()];
-                ATerm::with_args(&*symbols.instantiation, args).protect().into()
+                ATerm::with_args(&*symbols.instantiation, args).into()
             })
         }
 
@@ -257,7 +257,7 @@ mod inner {
             let name = ATermString::new(name);
             PBES_SYMBOLS.with(|symbols| {
                 let args: &[ATermRef<'_>] = &[name.copy().into(), parameters.copy()];
-                ATerm::with_args(&*symbols.variable, args).protect().into()
+                ATerm::with_args(&*symbols.variable, args).into()
             })
         }
 
@@ -294,13 +294,13 @@ pub use inner::PropositionalVariableInstantiationRef;
 pub use inner::PropositionalVariableRef;
 
 fn binary(symbol: &Symbol, lhs: &PbesExpression, rhs: &PbesExpression) -> PbesExpression {
-    ATerm::with_args(symbol, &[lhs.copy(), rhs.copy()]).protect().into()
+    ATerm::with_args(symbol, &[lhs.copy(), rhs.copy()]).into()
 }
 
 fn quantifier(symbol: &Symbol, variables: &[DataVariable], body: &PbesExpression) -> PbesExpression {
     let variables = ATermList::from_double_iter(variables.iter().cloned());
     let args: &[ATermRef<'_>] = &[variables.copy(), body.copy().into()];
-    ATerm::with_args(symbol, args).protect().into()
+    ATerm::with_args(symbol, args).into()
 }
 
 /// The top-level shape of a [PbesExpression], borrowing its subterms.

@@ -260,7 +260,7 @@ mod inner {
         pub fn new(actions: ATermList<MCRL2Action>, time: DataExpressionRef<'_>) -> Self {
             let args: &[ATermRef<'_>] = &[actions.copy(), time.into()];
             let term = ATerm::with_args(&Symbol::new("TimedMultAct", 2), args);
-            MCRL2TimedMultiAction { term: term.protect() }
+            MCRL2TimedMultiAction { term }
         }
 
         /// Returns the actions contained in the multi-action.
@@ -285,7 +285,7 @@ mod inner {
         pub fn new(label: MCRL2ActionLabelRef<'_>, arguments: ATermList<DataExpression>) -> Self {
             let args: &[ATermRef<'_>] = &[label.into(), arguments.copy()];
             let term = ATerm::with_args(&Symbol::new("Action", 2), args);
-            MCRL2Action { term: term.protect() }
+            MCRL2Action { term }
         }
 
         /// Returns the label of the action.
@@ -310,7 +310,7 @@ mod inner {
         pub fn new(name: ATermStringRef<'_>, sorts: ATermList<SortExpression>) -> Self {
             let args: &[ATermRef<'_>] = &[name.into(), sorts.copy()];
             let term = ATerm::with_args(&Symbol::new("ActId", 2), args);
-            MCRL2ActionLabel { term: term.protect() }
+            MCRL2ActionLabel { term }
         }
 
         /// Obtain the name of the action label.

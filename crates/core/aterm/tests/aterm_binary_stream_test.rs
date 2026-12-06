@@ -37,8 +37,8 @@ impl Write for SharedBuf {
 /// can be reconstructed identically -- via maximal sharing -- on whichever thread calls it.
 fn build_send_test_term(i: usize) -> ATerm {
     let a = ATerm::constant(&Symbol::new(format!("a_send_test{i}"), 0));
-    let inner = ATerm::with_args(&Symbol::new("g_send_test", 1), &[a.copy()]).protect();
-    ATerm::with_args(&Symbol::new("f_send_test", 2), &[a, inner]).protect()
+    let inner = ATerm::with_args(&Symbol::new("g_send_test", 1), &[a.copy()]);
+    ATerm::with_args(&Symbol::new("f_send_test", 2), &[a, inner])
 }
 
 #[test]

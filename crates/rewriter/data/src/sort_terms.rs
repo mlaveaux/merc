@@ -46,7 +46,7 @@ mod inner {
         /// Creates a basic sort with the unknown value.
         pub fn unknown_sort() -> SortExpression {
             DATA_SYMBOLS.with_borrow(|ds| SortExpression {
-                term: ATerm::with_args(ds.basic_sort_symbol.deref(), &[ATermString::new("@no_value@")]).protect(),
+                term: ATerm::with_args(ds.basic_sort_symbol.deref(), &[ATermString::new("@no_value@")]),
             })
         }
     }
@@ -79,7 +79,7 @@ mod inner {
         #[merc_ignore]
         pub fn new<N: Into<ATermString>>(name: N) -> BasicSort {
             DATA_SYMBOLS.with_borrow(|ds| BasicSort {
-                term: ATerm::with_args(ds.basic_sort_symbol.deref(), &[name.into()]).protect(),
+                term: ATerm::with_args(ds.basic_sort_symbol.deref(), &[name.into()]),
             })
         }
 
@@ -110,7 +110,7 @@ mod inner {
                 let domain_list: ATermList<SortExpression> = ATermList::from_double_iter(domain.iter().cloned());
                 let args: [ATerm; 2] = [domain_list.into(), codomain.clone().into()];
                 SortArrow {
-                    term: ATerm::with_args(ds.function_sort_symbol.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.function_sort_symbol.deref(), &args),
                 }
             })
         }
@@ -216,7 +216,7 @@ mod inner {
             DATA_SYMBOLS.with_borrow(|ds| {
                 let args: [ATerm; 2] = [kind.to_term(), element.into()];
                 SortCons {
-                    term: ATerm::with_args(ds.container_sort_symbol.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.container_sort_symbol.deref(), &args),
                 }
             })
         }
@@ -251,7 +251,7 @@ mod inner {
             DATA_SYMBOLS.with_borrow(|ds| {
                 let args: [ATerm; 2] = [name.into(), reference.into()];
                 SortAlias {
-                    term: ATerm::with_args(ds.sort_alias_symbol.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.sort_alias_symbol.deref(), &args),
                 }
             })
         }

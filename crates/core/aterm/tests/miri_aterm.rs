@@ -21,8 +21,8 @@ use merc_aterm::storage::THREAD_TERM_POOL;
 /// Builds the term `f(a, g(a))` from freshly created symbols on every call.
 fn build_sample() -> ATerm {
     let a = ATerm::constant(&Symbol::new("a", 0));
-    let g = ATerm::with_args(&Symbol::new("g", 1), &[a.copy()]).protect();
-    ATerm::with_args(&Symbol::new("f", 2), &[a.copy(), g.copy()]).protect()
+    let g = ATerm::with_args(&Symbol::new("g", 1), &[a.copy()]);
+    ATerm::with_args(&Symbol::new("f", 2), &[a.copy(), g.copy()])
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn test_aterm_args_size_hint_is_exact() {
     let a = ATerm::constant(&Symbol::new("a_sh", 0));
     let b = ATerm::constant(&Symbol::new("b_sh", 0));
     let c = ATerm::constant(&Symbol::new("c_sh", 0));
-    let term = ATerm::with_args(&Symbol::new("h_sh", 3), &[a.copy(), b.copy(), c.copy()]).protect();
+    let term = ATerm::with_args(&Symbol::new("h_sh", 3), &[a.copy(), b.copy(), c.copy()]);
 
     // Fresh iterator: all 3 arguments remain.
     let mut iter = term.arguments();
