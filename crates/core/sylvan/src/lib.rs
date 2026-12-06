@@ -3,9 +3,10 @@
 //! This is the only crate in the workspace that talks to `sylvan-sys` and it contains the `unsafe`
 //! code that is required for that. The invariants are:
 //!
-//! - Sylvan and Lace are started exactly once per process and never stopped, so that every [`Ldd`]
-//!   stays valid until the process ends. This is why [`Sylvan::initialise`] ignores the
-//!   configuration when it is called a second time.
+//! - Sylvan and Lace run while a [`Sylvan`] handle exists. They are stopped when the last handle is
+//!   dropped, but only when no [`Ldd`] is alive, which the reference table tells us
+//!   (`lddmc_count_refs`); otherwise they keep running, so every [`Ldd`] stays valid. A later
+//!   [`Sylvan::initialise`] starts them again. While they run, a second configuration is ignored.
 //! - Every Sylvan operation is called through [`run`], which executes it on a Lace worker. Threads
 //!   submit one at a time, because Lace crashes when several external threads submit concurrently.
 //! - An [`Ldd`] holds a reference in Sylvan's reference table (`lddmc_ref`), taken inside the same
@@ -16,8 +17,9 @@ use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::panic::resume_unwind;
+use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -57,78 +59,117 @@ impl Default for SylvanConfig {
     }
 }
 
-static INITIALISED: OnceLock<SylvanConfig> = OnceLock::new();
+/// The state of the Sylvan instance. Sylvan is only started and stopped while this lock is held.
+static STATE: Mutex<State> = Mutex::new(State {
+    handles: Weak::new(),
+    config: None,
+});
 
-/// Set by [`Sylvan::stop`]; Sylvan cannot be started again after that.
-static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Whether Lace and Sylvan are running. Only changes while both [`STATE`] and [`SUBMIT`] are held, and
+/// [`run_value`] checks it before it submits a task.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct State {
+    /// The instance that the [`Sylvan`] handles share, when there are any.
+    handles: Weak<Instance>,
+    /// The configuration that Sylvan was started with, while it runs.
+    config: Option<SylvanConfig>,
+}
+
+/// Shared by all [`Sylvan`] handles; dropping the last one tries to stop Sylvan.
+#[derive(Debug)]
+struct Instance {
+    config: SylvanConfig,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        stop_if_unused();
+    }
+}
+
+/// Stops Sylvan and Lace, and joins the Lace workers, unless a handle or an [`Ldd`] is still alive.
+fn stop_if_unused() {
+    let mut state = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.handles.strong_count() > 0 || !RUNNING.load(Ordering::Acquire) {
+        // A new handle was created in the meantime, or Sylvan was already stopped.
+        return;
+    }
+
+    // SAFETY: Only reads a thread local of Lace.
+    if unsafe { ffi::lace_is_worker() } != 0 {
+        // A worker cannot join itself. Sylvan keeps running, and the next handle reuses it.
+        log::warn!("the last Sylvan handle was dropped on a Lace worker, so Sylvan keeps running");
+        return;
+    }
+
+    // Every operation from outside the workers holds this lock, and operations on the workers only
+    // run inside those, so no operation is in progress or can start while it is held.
+    let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    // SAFETY: Reading the reference table is allowed from any thread.
+    let references = unsafe { ffi::lddmc_count_refs() };
+    if references > 0 {
+        // Without operations, an existing `Ldd` is the only way to obtain another one.
+        log::warn!("{references} Sylvan set(s) outlive the last Sylvan handle, so Sylvan keeps running");
+        return;
+    }
+
+    // SAFETY: Sylvan is running, nothing refers to its nodes and no operation can start, see above.
+    unsafe {
+        ffi::sylvan_quit();
+        ffi::lace_stop();
+    }
+    RUNNING.store(false, Ordering::Release);
+    state.config = None;
+}
 
 /// Lace only supports one external thread that submits work at a time (several crash it), so
 /// threads take turns. The parallelism of an operation is in the workers, not in the callers.
 static SUBMIT: Mutex<()> = Mutex::new(());
 
-/// A token that proves that Sylvan has been started, which is required to create an [`Ldd`].
-#[derive(Clone, Copy, Debug)]
+/// A handle to the running Sylvan instance, which is required to create an [`Ldd`].
+///
+/// Sylvan keeps its state in global variables, so all handles in a process share one instance. It is
+/// started by the first handle and stopped, joining the Lace worker threads, when the last handle is
+/// dropped and no [`Ldd`] is alive anymore. Stopping matters for libraries that hand the thread-local
+/// state of an exiting thread over to the main thread, such as the term pool of mCRL2.
+#[derive(Clone, Debug)]
 pub struct Sylvan {
-    _private: (),
+    instance: Arc<Instance>,
 }
 
 impl Sylvan {
-    /// Starts Lace and Sylvan, if that has not happened yet in this process.
+    /// Returns a handle to Sylvan, and starts Lace and Sylvan with `config` if they are not running.
     ///
-    /// Sylvan cannot be restarted, so when it is already running `config` is ignored. Use
-    /// [`Sylvan::config`] to inspect the configuration that is in effect.
-    ///
-    /// # Panics
-    ///
-    /// Panics when Sylvan has been stopped with [`Sylvan::stop`].
+    /// When Sylvan is already running `config` is ignored. Use [`Sylvan::config`] to inspect the
+    /// configuration that is in effect.
     pub fn initialise(config: &SylvanConfig) -> Sylvan {
-        assert!(
-            !STOPPED.load(Ordering::Acquire),
-            "Sylvan cannot be started again after it has been stopped"
-        );
-        INITIALISED.get_or_init(|| {
-            // SAFETY: Called once, guarded by the `OnceLock`, and in the order that Sylvan requires.
+        let mut state = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(instance) = state.handles.upgrade() {
+            return Sylvan { instance };
+        }
+
+        if !RUNNING.load(Ordering::Acquire) {
+            let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // SAFETY: Sylvan is not running, and `STATE` ensures that only this thread starts it, in the
+            // order that Sylvan requires.
             unsafe {
                 ffi::lace_start(config.workers, 0);
                 ffi::sylvan_set_limits(config.memory_cap, config.table_ratio, config.initial_ratio);
                 ffi::sylvan_init_package();
                 ffi::sylvan_init_ldd();
             }
-            config.clone()
-        });
-
-        Sylvan { _private: () }
-    }
-
-    /// Stops Sylvan and Lace, and joins the Lace worker threads.
-    ///
-    /// Without this the workers run until the process exits, so their thread-local state is never
-    /// destroyed. Libraries that hand the state of an exiting thread over to the main thread, such as
-    /// the term pool of mCRL2, then never get the chance to.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called on a Lace worker, for example inside [`Sylvan::enter`].
-    ///
-    /// # Safety
-    ///
-    /// No [`Ldd`] may be alive, and no other thread may use Sylvan during or after this call. Later
-    /// calls of [`Sylvan::initialise`] panic, but copies of this token must not be used anymore.
-    pub unsafe fn stop(self) {
-        // SAFETY: Only reads a thread local of Lace.
-        assert!(
-            unsafe { ffi::lace_is_worker() } == 0,
-            "Sylvan cannot be stopped from a Lace worker"
-        );
-        let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !STOPPED.swap(true, Ordering::AcqRel) {
-            // SAFETY: The caller guarantees that nothing uses Sylvan anymore, and Sylvan was started
-            // because this token exists.
-            unsafe {
-                ffi::sylvan_quit();
-                ffi::lace_stop();
-            }
+            RUNNING.store(true, Ordering::Release);
+            state.config = Some(config.clone());
         }
+
+        // Sylvan may still run because an earlier stop was skipped; then its configuration applies.
+        let instance = Arc::new(Instance {
+            config: state.config.clone().expect("Sylvan is running"),
+        });
+        state.handles = Arc::downgrade(&instance);
+        Sylvan { instance }
     }
 
     /// Returns the number of Lace workers that are running.
@@ -138,8 +179,8 @@ impl Sylvan {
     }
 
     /// Returns the configuration that was used to start Sylvan.
-    pub fn config(&self) -> &'static SylvanConfig {
-        INITIALISED.get().expect("a Sylvan token implies initialisation")
+    pub fn config(&self) -> &SylvanConfig {
+        &self.instance.config
     }
 
     /// Runs `f` on a Lace worker. Every operation inside `f` is then a direct call, whereas an
@@ -501,6 +542,11 @@ fn run_value<R, F: FnOnce() -> R>(f: F) -> R {
     };
     // A panic in another thread cannot leave the (empty) guarded state inconsistent.
     let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Without a handle an operation is still possible on the constant sets, which own no reference.
+    assert!(
+        RUNNING.load(Ordering::Acquire),
+        "Sylvan has been stopped, because no Sylvan handle exists"
+    );
     // SAFETY: `lace_run_callback` blocks until the callback has finished, so `task` outlives it.
     unsafe {
         ffi::lace_run_callback(Some(trampoline::<F, R>), &mut task as *mut Task<F, R> as *mut c_void);
@@ -675,7 +721,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_concurrent_use() {
-        let sylvan = sylvan();
+        let sylvan = &sylvan();
         let results: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..4u32)
                 .map(|thread| {

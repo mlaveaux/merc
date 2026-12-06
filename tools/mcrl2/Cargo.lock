@@ -1229,6 +1229,7 @@ dependencies = [
 name = "merc_sylvan"
 version = "3.0.0"
 dependencies = [
+ "log",
  "sylvan-sys",
 ]
 

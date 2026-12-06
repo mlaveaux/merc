@@ -16,8 +16,9 @@ use super::Value;
 
 /// The [`LddBackend`] that uses the multi-core library Sylvan, through the safe interface of `merc_sylvan`.
 ///
-/// Sylvan keeps one global node table, so every [`SylvanBackend`] in a process shares the sets.
-#[derive(Clone, Copy, Debug)]
+/// Sylvan keeps one global node table, so every [`SylvanBackend`] in a process shares the sets. Sylvan
+/// stops, and joins its worker threads, when the last backend is dropped and no set is alive anymore.
+#[derive(Clone, Debug)]
 pub struct SylvanBackend {
     sylvan: Sylvan,
 }
@@ -29,12 +30,6 @@ impl SylvanBackend {
         Self {
             sylvan: Sylvan::initialise(config),
         }
-    }
-
-    /// Returns the token of the running Sylvan instance, for example to stop it with [`Sylvan::stop`]
-    /// once every set has been dropped.
-    pub fn sylvan(&self) -> Sylvan {
-        self.sylvan
     }
 }
 
