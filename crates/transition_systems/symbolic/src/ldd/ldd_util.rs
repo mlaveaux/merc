@@ -177,6 +177,11 @@ impl<L: Clone + Eq + Hash> RawLddTable<L> {
         self.nodes.len() + 2
     }
 
+    /// Returns the `(value, down, right)` triple of the inner node at `index`, which must be at least 2.
+    pub(crate) fn node(&self, index: usize) -> (Value, usize, usize) {
+        self.nodes[index - 2]
+    }
+
     /// Adds the node `(value, down, right)`, where `down` and `right` must be existing indices.
     pub fn push(&mut self, value: Value, down: usize, right: usize) -> Result<(), String> {
         if down >= self.len() {

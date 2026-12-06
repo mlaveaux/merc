@@ -146,7 +146,7 @@ fn assert_strategies_agree<B: LddBackend>(manager: &B, name: &str, bytes: &[u8])
         manager,
         &explore_fixture(manager, bytes, ExplorationStrategy::BreadthFirst).1,
     );
-    for strategy in ALL_STRATEGIES {
+    for strategy in strategies(manager) {
         assert_eq!(
             expected,
             count(manager, &explore_fixture(manager, bytes, strategy).1),
@@ -167,27 +167,10 @@ fn assert_fixture_is_reachable_set<B: LddBackend>(manager: &B, name: &str, bytes
     assert_is_reachable_set(name, manager, &lts, None);
 }
 
-// The Sylvan fixtures `anderson` and `blocks` contain Sylvan copy nodes, which the reader does not
-// interpret, so these tests only run on OxiDD, which accepts the resulting unordered nodes.
-#[test]
-#[cfg_attr(miri, ignore)] // Miri is too slow
-fn test_reachability_callback() {
-    check_reachability_callback(&oxidd_backend());
-}
-
-#[test]
-#[cfg_attr(miri, ignore)] // Miri is too slow
-fn test_reachability_strategies_agree() {
-    check_reachability_strategies_agree(&oxidd_backend());
-}
-
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_reachability_fixture_is_reachable_set() {
-    check_reachability_fixture_is_reachable_set(&oxidd_backend());
-}
-
 backend_tests!(
+    test_reachability_callback => check_reachability_callback,
+    test_reachability_strategies_agree => check_reachability_strategies_agree,
+    test_reachability_fixture_is_reachable_set => check_reachability_fixture_is_reachable_set,
     test_random_reachability_strategies_agree => check_random_reachability_strategies_agree,
     test_reachability_degenerate_groups => check_reachability_degenerate_groups,
     test_reachability_detect_deadlocks => check_reachability_detect_deadlocks,
@@ -199,7 +182,7 @@ backend_tests!(
 fn check_reachability_callback<B: LddBackend>(manager: &B) {
     let bytes = include_bytes!("../../../../../../examples/ldd/anderson.4.ldd");
 
-    for strategy in ALL_STRATEGIES {
+    for strategy in strategies(manager) {
         let options = ReachabilityOptions {
             strategy,
             detect_deadlocks: true,
@@ -306,11 +289,11 @@ fn check_reachability_fixture_is_reachable_set<B: LddBackend>(manager: &B) {
 
 /// The larger fixtures take minutes in a debug build, and CI runs the debug tests with `--include-ignored`,
 /// so instead of being ignored this test only exists in release builds, which the nightly CI runs.
-#[test]
 #[cfg(not(debug_assertions))]
-#[cfg_attr(miri, ignore)] // Miri is too slow
-fn test_reachability_fixtures_slow() {
-    let manager = &oxidd_backend();
+backend_tests!(test_reachability_fixtures_slow => check_reachability_fixtures_slow);
+
+#[cfg(not(debug_assertions))]
+fn check_reachability_fixtures_slow<B: LddBackend>(manager: &B) {
     let anderson = include_bytes!("../../../../../../examples/ldd/anderson.4.ldd");
     let bakery = include_bytes!("../../../../../../examples/ldd/bakery.4.ldd");
 
