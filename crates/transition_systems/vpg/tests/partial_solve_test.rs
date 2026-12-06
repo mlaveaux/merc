@@ -1,14 +1,12 @@
 use rand::RngExt;
 use rand::SeedableRng;
 
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
+mod backends;
 
 use merc_io::DumpFiles;
+use merc_symbolic::LddBackend;
 use merc_utilities::random_test;
 
-use merc_symbolic::LDD_CACHE_CAPACITY;
-use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_vpg::AttractorProgress;
 use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
@@ -47,26 +45,20 @@ fn silent_recursion_progress() -> RecursionProgress {
 /// vertex *safe*, but `partial_solve` still returns as soon as `initial_vertex`'s winner is
 /// decided (see its doc comment), so a real subset of `v` going unresolved is expected, not a
 /// bug.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_partial_solve_is_sound() {
+fn check_partial_solve_is_sound<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, true, 60, 5, 3);
         let (expected, _) = solve_zielonka(&game, false);
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
         let (symbolic, all_vertices, cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+            encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
         let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-        let incomplete = manager.with_manager_shared(LDDFunction::empty_set);
-        let initial = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-            .unwrap();
+        let incomplete = manager.empty_set();
+        let initial = manager.singleton(&cubes[0]).unwrap();
 
-        let empty = manager.with_manager_shared(LDDFunction::empty_set);
+        let empty = manager.empty_set();
         let partial_solution = SymbolicSolution {
             winning: [empty.clone(), empty],
             strategy: [None, None],
@@ -88,16 +80,14 @@ fn test_partial_solve_is_sound() {
             Player::Odd
         };
         assert_eq!(
-            solution.winner(&epg.initial_vertex),
+            solution.winner(manager, &epg.initial_vertex),
             Some(initial_winner),
             "initial vertex must be resolved"
         );
 
         for v in game.iter_vertices() {
-            let vertex = manager
-                .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[*v]))
-                .unwrap();
-            if let Some(winner) = solution.winner(&vertex) {
+            let vertex = manager.singleton(&cubes[*v]).unwrap();
+            if let Some(winner) = solution.winner(manager, &vertex) {
                 let expected_winner = if expected[Player::Even.to_index()][*v] {
                     Player::Even
                 } else {
@@ -116,25 +106,19 @@ fn test_partial_solve_is_sound() {
 /// solitair/forced/fatal cycle need not exist at all in a given random game), so the property
 /// to check is that whatever they *do* claim agrees with the oracle — completeness is checked
 /// separately, on hand-built fixtures guaranteed to contain a cycle, below.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_cycle_detectors_are_sound() {
+fn check_cycle_detectors_are_sound<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, true, 60, 5, 3);
         let (expected, _) = solve_zielonka(&game, false);
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
         let (symbolic, all_vertices, cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+            encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
         let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-        let incomplete = manager.with_manager_shared(LDDFunction::empty_set);
-        let initial = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-            .unwrap();
-        let empty = manager.with_manager_shared(LDDFunction::empty_set);
+        let incomplete = manager.empty_set();
+        let initial = manager.singleton(&cubes[0]).unwrap();
+        let empty = manager.empty_set();
 
         let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
 
@@ -184,9 +168,7 @@ fn test_cycle_detectors_are_sound() {
         .unwrap();
 
         for v in game.iter_vertices() {
-            let vertex = manager
-                .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[*v]))
-                .unwrap();
+            let vertex = manager.singleton(&cubes[*v]).unwrap();
 
             for (label, solitair, forced, fatal) in [
                 ("safe", &solitair_safe, &forced_safe, &fatal_safe),
@@ -197,14 +179,14 @@ fn test_cycle_detectors_are_sound() {
                     &fatal_restricted,
                 ),
             ] {
-                if let Some(winner) = solitair.winner(&vertex) {
+                if let Some(winner) = solitair.winner(manager, &vertex) {
                     assert_eq!(winner, expected_winner(*v), "solitair: vertex {v}, mode={label}");
                 }
-                if let Some(winner) = forced.winner(&vertex) {
+                if let Some(winner) = forced.winner(manager, &vertex) {
                     assert_eq!(winner, expected_winner(*v), "forced: vertex {v}, mode={label}");
                 }
                 for player in [Player::Even, Player::Odd] {
-                    if merc_symbolic::element_of(&manager, &cubes[*v], &fatal[player.to_index()]) {
+                    if merc_symbolic::element_of(manager, &cubes[*v], &fatal[player.to_index()]) {
                         assert_eq!(player, expected_winner(*v), "fatal: vertex {v}, mode={label}");
                     }
                 }
@@ -214,30 +196,24 @@ fn test_cycle_detectors_are_sound() {
 }
 
 /// Validate that with incomplete vertices the safe attractors are sound.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_partial_solving_is_sound_with_incomplete_vertices() {
+fn check_partial_solving_is_sound_with_incomplete_vertices<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, true, 60, 5, 3);
         let (expected, _) = solve_zielonka(&game, false);
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
         let (symbolic, all_vertices, cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+            encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
         let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-        let initial = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-            .unwrap();
-        let empty = manager.with_manager_shared(LDDFunction::empty_set);
+        let initial = manager.singleton(&cubes[0]).unwrap();
+        let empty = manager.empty_set();
 
         // A random subset of vertices, treated as if their outgoing edges were not yet learned —
         // even though `symbolic` actually has all of them already. Every accelerator must stay
         // sound against the real game regardless.
         let incomplete_cubes: Vec<_> = cubes.iter().filter(|_| rng.random_bool(0.3)).collect();
-        let incomplete = merc_symbolic::from_iter(&manager, incomplete_cubes.into_iter()).unwrap();
+        let incomplete = merc_symbolic::from_iter(manager, incomplete_cubes.into_iter()).unwrap();
 
         let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
         let expected_winner = |v: usize| {
@@ -305,21 +281,19 @@ fn test_partial_solving_is_sound_with_incomplete_vertices() {
         );
 
         for v in game.iter_vertices() {
-            let vertex = manager
-                .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[*v]))
-                .unwrap();
+            let vertex = manager.singleton(&cubes[*v]).unwrap();
 
-            if let Some(winner) = partial.winner(&vertex) {
+            if let Some(winner) = partial.winner(manager, &vertex) {
                 assert_eq!(winner, expected_winner(*v), "partial_solve: vertex {v}");
             }
-            if let Some(winner) = solitair_safe.winner(&vertex) {
+            if let Some(winner) = solitair_safe.winner(manager, &vertex) {
                 assert_eq!(winner, expected_winner(*v), "detect_solitair_cycles: vertex {v}");
             }
-            if let Some(winner) = forced_safe.winner(&vertex) {
+            if let Some(winner) = forced_safe.winner(manager, &vertex) {
                 assert_eq!(winner, expected_winner(*v), "detect_forced_cycles: vertex {v}");
             }
             for player in [Player::Even, Player::Odd] {
-                if merc_symbolic::element_of(&manager, &cubes[*v], &fatal_safe[player.to_index()]) {
+                if merc_symbolic::element_of(manager, &cubes[*v], &fatal_safe[player.to_index()]) {
                     assert_eq!(player, expected_winner(*v), "detect_fatal_attractors: vertex {v}");
                 }
             }
@@ -335,24 +309,17 @@ fn test_partial_solving_is_sound_with_incomplete_vertices() {
 /// panic and that whatever comes back is accepted by [`merc_vpg::SymbolicParityGame::apply_strategy`];
 /// a full certificate would need `verify_symbolic_strategy`, which requires the *whole* game to be
 /// resolved, not just whatever these accelerators manage to resolve on a random game.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_partial_solving_computes_a_valid_strategy() {
+fn check_partial_solving_computes_a_valid_strategy<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, true, 60, 5, 3);
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
-        let (symbolic, all_vertices, cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, true).unwrap();
+        let (symbolic, all_vertices, cubes) = encode_parity_game(manager, &game, rng, radix, num_groups, true).unwrap();
 
         let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-        let incomplete = manager.with_manager_shared(LDDFunction::empty_set);
-        let initial = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-            .unwrap();
-        let empty = manager.with_manager_shared(LDDFunction::empty_set);
+        let incomplete = manager.empty_set();
+        let initial = manager.singleton(&cubes[0]).unwrap();
+        let empty = manager.empty_set();
 
         let fresh_solution = || SymbolicSolution {
             winning: [empty.clone(), empty.clone()],
@@ -403,23 +370,17 @@ fn solitair_cycle_fixture() -> merc_vpg::ParityGame {
     builder.finish(false, true)
 }
 
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_detect_solitair_cycles_finds_the_fixture_cycle() {
+fn check_detect_solitair_cycles_finds_the_fixture_cycle<B: LddBackend>(manager: &B) {
     let files = DumpFiles::new("test_detect_solitair_cycles_finds_the_fixture_cycle");
     let game = solitair_cycle_fixture();
     files.dump("input.pg", |writer| write_pg(writer, &game)).unwrap();
-
-    let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
     let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-    let (symbolic, all_vertices, cubes) = encode_parity_game(&manager, &game, &mut rng, 2, 1, false).unwrap();
+    let (symbolic, all_vertices, cubes) = encode_parity_game(manager, &game, &mut rng, 2, 1, false).unwrap();
 
     let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-    let empty = manager.with_manager_shared(LDDFunction::empty_set);
+    let empty = manager.empty_set();
     let incomplete = empty.clone();
-    let initial = manager
-        .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-        .unwrap();
+    let initial = manager.singleton(&cubes[0]).unwrap();
 
     let partial_solution = SymbolicSolution {
         winning: [empty.clone(), empty],
@@ -432,11 +393,9 @@ fn test_detect_solitair_cycles_finds_the_fixture_cycle() {
             .unwrap();
 
     for v in [0usize, 1] {
-        let vertex = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[v]))
-            .unwrap();
+        let vertex = manager.singleton(&cubes[v]).unwrap();
         assert_eq!(
-            solution.winner(&vertex),
+            solution.winner(manager, &vertex),
             Some(Player::Even),
             "vertex {v} must be resolved (won by Even) by the solitair cycle at vertex 0"
         );
@@ -462,9 +421,7 @@ fn forced_cycle_fixture() -> merc_vpg::ParityGame {
     builder.finish(false, true)
 }
 
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_detect_forced_cycles_finds_the_fixture_cycle() {
+fn check_detect_forced_cycles_finds_the_fixture_cycle<B: LddBackend>(manager: &B) {
     let files = DumpFiles::new("test_detect_forced_cycles_finds_the_fixture_cycle");
     let game = forced_cycle_fixture();
     files.dump("input.pg", |writer| write_pg(writer, &game)).unwrap();
@@ -478,17 +435,13 @@ fn test_detect_forced_cycles_finds_the_fixture_cycle() {
             "fixture sanity check: vertex {v} should be Even's"
         );
     }
-
-    let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
     let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-    let (symbolic, all_vertices, cubes) = encode_parity_game(&manager, &game, &mut rng, 2, 1, false).unwrap();
+    let (symbolic, all_vertices, cubes) = encode_parity_game(manager, &game, &mut rng, 2, 1, false).unwrap();
 
     let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-    let empty = manager.with_manager_shared(LDDFunction::empty_set);
+    let empty = manager.empty_set();
     let incomplete = empty.clone();
-    let initial = manager
-        .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-        .unwrap();
+    let initial = manager.singleton(&cubes[0]).unwrap();
     let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
 
     // The solitair detector must not resolve anything here: vertex 0 (the only vertex at an
@@ -505,11 +458,9 @@ fn test_detect_forced_cycles_finds_the_fixture_cycle() {
     )
     .unwrap();
     for v in [0usize, 1] {
-        let vertex = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[v]))
-            .unwrap();
+        let vertex = manager.singleton(&cubes[v]).unwrap();
         assert_eq!(
-            solitair.winner(&vertex),
+            solitair.winner(manager, &vertex),
             None,
             "vertex {v} must NOT be resolved by the solitair detector (no vertex here owns its own escape)"
         );
@@ -527,11 +478,9 @@ fn test_detect_forced_cycles_finds_the_fixture_cycle() {
     )
     .unwrap();
     for v in [0usize, 1] {
-        let vertex = manager
-            .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[v]))
-            .unwrap();
+        let vertex = manager.singleton(&cubes[v]).unwrap();
         assert_eq!(
-            forced.winner(&vertex),
+            forced.winner(manager, &vertex),
             Some(Player::Even),
             "vertex {v} must be resolved (won by Even) by the forced cycle {{0, 1}}"
         );
@@ -541,21 +490,15 @@ fn test_detect_forced_cycles_finds_the_fixture_cycle() {
 /// The same [`forced_cycle_fixture`] game, this time checking [`detect_fatal_attractors`]:
 /// both vertices share the one priority (0, even), and vertex 0 can always be returned to, so
 /// `{0, 1}` is a textbook fatal attractor for Even.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_detect_fatal_attractors_finds_the_fixture_cycle() {
+fn check_detect_fatal_attractors_finds_the_fixture_cycle<B: LddBackend>(manager: &B) {
     let game = forced_cycle_fixture();
-
-    let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
     let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-    let (symbolic, all_vertices, cubes) = encode_parity_game(&manager, &game, &mut rng, 2, 1, false).unwrap();
+    let (symbolic, all_vertices, cubes) = encode_parity_game(manager, &game, &mut rng, 2, 1, false).unwrap();
 
     let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-    let empty = manager.with_manager_shared(LDDFunction::empty_set);
+    let empty = manager.empty_set();
     let incomplete = empty.clone();
-    let initial = manager
-        .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-        .unwrap();
+    let initial = manager.singleton(&cubes[0]).unwrap();
     let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
 
     let winning =
@@ -564,8 +507,18 @@ fn test_detect_fatal_attractors_finds_the_fixture_cycle() {
 
     for v in [0usize, 1] {
         assert!(
-            merc_symbolic::element_of(&manager, &cubes[v], &winning[Player::Even.to_index()]),
+            merc_symbolic::element_of(manager, &cubes[v], &winning[Player::Even.to_index()]),
             "vertex {v} must be won by Even via the fatal attractor {{0, 1}}"
         );
     }
 }
+
+backends::backend_tests!(
+    test_partial_solve_is_sound => check_partial_solve_is_sound,
+    test_cycle_detectors_are_sound => check_cycle_detectors_are_sound,
+    test_partial_solving_is_sound_with_incomplete_vertices => check_partial_solving_is_sound_with_incomplete_vertices,
+    test_partial_solving_computes_a_valid_strategy => check_partial_solving_computes_a_valid_strategy,
+    test_detect_solitair_cycles_finds_the_fixture_cycle => check_detect_solitair_cycles_finds_the_fixture_cycle,
+    test_detect_forced_cycles_finds_the_fixture_cycle => check_detect_forced_cycles_finds_the_fixture_cycle,
+    test_detect_fatal_attractors_finds_the_fixture_cycle => check_detect_fatal_attractors_finds_the_fixture_cycle,
+);

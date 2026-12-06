@@ -3,17 +3,12 @@ use std::fmt;
 
 use log::trace;
 
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
-
 use merc_io::TimeProgress;
-use merc_symbolic::LddLenCache;
+use merc_symbolic::LddBackend;
+use merc_symbolic::OxiddBackend;
 use merc_symbolic::SatCount;
 use merc_symbolic::TransitionGroup;
 use merc_symbolic::fix_element;
-use merc_symbolic::ldd_len;
 use merc_symbolic::merge;
 use merc_utilities::MercError;
 
@@ -25,24 +20,24 @@ use crate::Priority;
 pub type AttractorProgress = TimeProgress<(usize, SatCount)>;
 
 /// The number of vertices in `set`, exact unless the count does not fit in a `u128`.
-pub(crate) fn num_vertices(set: &LDDFunction) -> SatCount {
-    ldd_len(set, &mut LddLenCache::new())
+pub(crate) fn num_vertices<B: LddBackend>(manager: &B, set: &B::Ldd) -> SatCount {
+    manager.len_cached(set, &mut B::LenCache::default())
 }
 
 /// A max-parity game over sets of vertices represented as LDDs.
-pub struct SymbolicParityGame {
-    manager: LDDManagerRef,
+pub struct SymbolicParityGame<B: LddBackend = OxiddBackend> {
+    manager: B,
 
     /// Every vertex of the game: the union of `owned[Even]` and `owned[Odd]`.
-    vertices: LDDFunction,
+    vertices: B::Ldd,
 
     /// Vertices owned by each player.
-    owned: [LDDFunction; 2],
+    owned: [B::Ldd; 2],
 
     /// Vertices per priority, their order is important.
-    priorities: BTreeMap<Priority, LDDFunction>,
+    priorities: BTreeMap<Priority, B::Ldd>,
 
-    relations: Vec<SymbolicRelation>,
+    relations: Vec<SymbolicRelation<B>>,
 
     /// Whether we also compute a winning strategy. Set once for the whole
     /// instance so every operation on it behaves consistently.
@@ -50,23 +45,23 @@ pub struct SymbolicParityGame {
 }
 
 /// A transition relation of a symbolic parity game, flattened from a [`TransitionGroup`].
-struct SymbolicRelation {
-    relation: LDDFunction,
-    meta: LDDFunction,
+struct SymbolicRelation<B: LddBackend> {
+    relation: B::Ldd,
+    meta: B::Ldd,
 
     /// Positions in the interleaved global vector `[from_0, to_0, from_1, to_1,
     /// …]` this relation reads from and writes to.
-    read_indices: Vec<Value>,
-    write_indices: Vec<Value>,
+    read_indices: Vec<u32>,
+    write_indices: Vec<u32>,
 }
 
-impl SymbolicParityGame {
+impl<B: LddBackend> SymbolicParityGame<B> {
     /// Constructs a symbolic parity game from an explicit owner/priority partition.
-    pub fn new<G: TransitionGroup>(
-        manager: &LDDManagerRef,
+    pub fn new<G: TransitionGroup<B>>(
+        manager: &B,
         groups: &[G],
-        owned: [LDDFunction; 2],
-        priorities: BTreeMap<Priority, LDDFunction>,
+        owned: [B::Ldd; 2],
+        priorities: BTreeMap<Priority, B::Ldd>,
         compute_strategy: bool,
     ) -> Result<Self, MercError> {
         let relations = groups
@@ -88,7 +83,7 @@ impl SymbolicParityGame {
             })
             .collect::<Result<Vec<_>, MercError>>()?;
 
-        let vertices = owned[0].union(&owned[1])?;
+        let vertices = manager.union(&owned[0], &owned[1])?;
         let game = Self {
             manager: manager.clone(),
             vertices,
@@ -113,28 +108,25 @@ impl SymbolicParityGame {
     /// `blocks` is a list of `(value, owner, priority)` triples, one for each
     /// value that occurs at `level` in the state vectors of the vertices of the
     /// game.
-    pub fn from_block_index<G: TransitionGroup>(
-        manager: &LDDManagerRef,
+    pub fn from_block_index<G: TransitionGroup<B>>(
+        manager: &B,
         groups: &[G],
-        all_vertices: LDDFunction,
+        all_vertices: B::Ldd,
         level: usize,
-        blocks: &[(Value, Player, Priority)],
+        blocks: &[(u32, Player, Priority)],
         compute_strategy: bool,
     ) -> Result<Self, MercError> {
-        let mut owned = [
-            manager.with_manager_shared(LDDFunction::empty_set),
-            manager.with_manager_shared(LDDFunction::empty_set),
-        ];
-        let mut priorities: BTreeMap<Priority, LDDFunction> = BTreeMap::new();
+        let mut owned = [manager.empty_set(), manager.empty_set()];
+        let mut priorities: BTreeMap<Priority, B::Ldd> = BTreeMap::new();
 
         for &(value, player, priority) in blocks {
             let block = fix_element(manager, &all_vertices, level, value)?;
 
-            owned[player.to_index()] = owned[player.to_index()].union(&block)?;
+            owned[player.to_index()] = manager.union(&owned[player.to_index()], &block)?;
 
             match priorities.get(&priority) {
                 Some(existing) => {
-                    let merged = existing.union(&block)?;
+                    let merged = manager.union(existing, &block)?;
                     priorities.insert(priority, merged);
                 }
                 None => {
@@ -149,9 +141,9 @@ impl SymbolicParityGame {
     /// Checks that the priority map partitions [`Self::vertices`].
     #[cfg(debug_assertions)]
     fn assert_consistent(&self) -> Result<(), MercError> {
-        let mut covered = self.manager.with_manager_shared(LDDFunction::empty_set);
+        let mut covered = self.manager.empty_set();
         for block in self.priorities.values() {
-            covered = covered.union(block)?;
+            covered = self.manager.union(&covered, block)?;
         }
         debug_assert!(covered == self.vertices, "priorities must partition all vertices");
 
@@ -159,22 +151,22 @@ impl SymbolicParityGame {
     }
 
     /// Returns the LDD manager this game was built in.
-    pub fn manager(&self) -> &LDDManagerRef {
+    pub fn manager(&self) -> &B {
         &self.manager
     }
 
     /// Returns the mapping from priorities to vertex sets.
-    pub fn priorities(&self) -> &BTreeMap<Priority, LDDFunction> {
+    pub fn priorities(&self) -> &BTreeMap<Priority, B::Ldd> {
         &self.priorities
     }
 
     /// Returns every vertex of the game, i.e. the union of both players' vertex sets.
-    pub fn vertices(&self) -> &LDDFunction {
+    pub fn vertices(&self) -> &B::Ldd {
         &self.vertices
     }
 
     /// Returns the vertices owned by `player`.
-    pub fn vertices_owned_by(&self, player: Player) -> &LDDFunction {
+    pub fn vertices_owned_by(&self, player: Player) -> &B::Ldd {
         &self.owned[player.to_index()]
     }
 
@@ -184,25 +176,25 @@ impl SymbolicParityGame {
         self.compute_strategy
     }
 
-    fn empty(&self) -> Result<LDDFunction, MercError> {
-        Ok(self.manager.with_manager_shared(LDDFunction::empty_set))
+    fn empty(&self) -> Result<B::Ldd, MercError> {
+        Ok(self.manager.empty_set())
     }
 
     /// Returns the partition of players for the given vertex set, indexed by
     /// player.
-    pub fn players(&self, v: &LDDFunction) -> Result<[LDDFunction; 2], MercError> {
+    pub fn players(&self, v: &B::Ldd) -> Result<[B::Ldd; 2], MercError> {
         Ok([
-            v.intsec(&self.owned[Player::Even.to_index()])?,
-            v.intsec(&self.owned[Player::Odd.to_index()])?,
+            self.manager.intersection(v, &self.owned[Player::Even.to_index()])?,
+            self.manager.intersection(v, &self.owned[Player::Odd.to_index()])?,
         ])
     }
 
     /// Returns the highest priority occurring in `v`, and the vertices of `v` at that priority.
-    pub fn max_priority(&self, v: &LDDFunction) -> Result<Option<(Priority, LDDFunction)>, MercError> {
+    pub fn max_priority(&self, v: &B::Ldd) -> Result<Option<(Priority, B::Ldd)>, MercError> {
         for (&priority, block) in self.priorities.iter().rev() {
-            let restricted = v.intsec(block)?;
+            let restricted = self.manager.intersection(v, block)?;
 
-            if !restricted.is_empty() {
+            if !self.manager.is_empty(&restricted) {
                 return Ok(Some((priority, restricted)));
             }
         }
@@ -211,37 +203,38 @@ impl SymbolicParityGame {
 
     /// Returns `{ u ∈ u | ∃ v_elem ∈ v : u -> v_elem }`, the vertices of `u` with an edge into
     /// `v`.
-    pub fn predecessors(&self, u: &LDDFunction, v: &LDDFunction) -> Result<LDDFunction, MercError> {
+    pub fn predecessors(&self, u: &B::Ldd, v: &B::Ldd) -> Result<B::Ldd, MercError> {
         let mut result = self.empty()?;
         for relation in &self.relations {
-            result = result.union(&self.predecessors_group(relation, u, v)?)?;
+            result = self.manager.union(&result, &self.predecessors_group(relation, u, v)?)?;
         }
         Ok(result)
     }
 
     /// `predecessors(u, v)` restricted to a single transition relation.
-    fn predecessors_group(
-        &self,
-        relation: &SymbolicRelation,
-        u: &LDDFunction,
-        v: &LDDFunction,
-    ) -> Result<LDDFunction, MercError> {
-        Ok(v.relational_predecessors(&relation.relation, &relation.meta, u)?)
+    fn predecessors_group(&self, relation: &SymbolicRelation<B>, u: &B::Ldd, v: &B::Ldd) -> Result<B::Ldd, MercError> {
+        self.manager
+            .relational_predecessors(v, &relation.relation, &relation.meta, u)
     }
 
     /// Returns `{ w | ∃ elem ∈ u : elem -> w }`, the one-step successors of `u`.
-    pub fn successors(&self, u: &LDDFunction) -> Result<LDDFunction, MercError> {
+    pub fn successors(&self, u: &B::Ldd) -> Result<B::Ldd, MercError> {
         let mut result = self.empty()?;
         for relation in &self.relations {
-            result = result.union(&u.relational_successors(&relation.relation, &relation.meta)?)?;
+            result = self.manager.union(
+                &result,
+                &self
+                    .manager
+                    .relational_successors(u, &relation.relation, &relation.meta)?,
+            )?;
         }
         Ok(result)
     }
 
     /// Returns the vertices of `u` that have no outgoing edge into `v` (i.e. are sinks w.r.t.
     /// `v`).
-    pub fn sinks(&self, u: &LDDFunction, v: &LDDFunction) -> Result<LDDFunction, MercError> {
-        Ok(u.diff(&self.predecessors(u, v)?)?)
+    pub fn sinks(&self, u: &B::Ldd, v: &B::Ldd) -> Result<B::Ldd, MercError> {
+        self.manager.difference(u, &self.predecessors(u, v)?)
     }
 
     /// One attractor step: the vertices of `search_space` pulled in by the
@@ -260,33 +253,35 @@ impl SymbolicParityGame {
     fn control_predecessors(
         &self,
         alpha: Player,
-        u: &LDDFunction,
-        search_space: &LDDFunction,
-        outside: &LDDFunction,
-        vplayer: &[LDDFunction; 2],
-        incomplete: Option<&LDDFunction>,
-    ) -> Result<(LDDFunction, Option<LDDFunction>), MercError> {
+        u: &B::Ldd,
+        search_space: &B::Ldd,
+        outside: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+    ) -> Result<(B::Ldd, Option<B::Ldd>), MercError> {
         let candidates = self.predecessors(search_space, u)?;
 
         let forced_owner = alpha.opponent();
-        let pulled_in = candidates.intsec(&vplayer[alpha.to_index()])?;
-        let mut forced = candidates.intsec(&vplayer[forced_owner.to_index()])?;
+        let pulled_in = self.manager.intersection(&candidates, &vplayer[alpha.to_index()])?;
+        let mut forced = self
+            .manager
+            .intersection(&candidates, &vplayer[forced_owner.to_index()])?;
         if let Some(incomplete) = incomplete {
-            forced = forced.diff(incomplete)?;
+            forced = self.manager.difference(&forced, incomplete)?;
         }
 
         let strategy = if self.compute_strategy {
-            Some(merge(&self.manager, &pulled_in.diff(u)?, u)?)
+            Some(merge(&self.manager, &self.manager.difference(&pulled_in, u)?, u)?)
         } else {
             None
         };
 
         for relation in &self.relations {
             let still_leaving = self.predecessors_group(relation, &forced, outside)?;
-            forced = forced.diff(&still_leaving)?;
+            forced = self.manager.difference(&forced, &still_leaving)?;
         }
 
-        Ok((pulled_in.union(&forced)?, strategy))
+        Ok((self.manager.union(&pulled_in, &forced)?, strategy))
     }
 
     /// Computes the attractor set of `u` for player `alpha` within `v`, i.e.
@@ -303,16 +298,16 @@ impl SymbolicParityGame {
     pub fn attractor(
         &self,
         alpha: Player,
-        u: &LDDFunction,
-        v: &LDDFunction,
-        vplayer: &[LDDFunction; 2],
-        incomplete: Option<&LDDFunction>,
-        target: Option<&LDDFunction>,
+        u: &B::Ldd,
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+        target: Option<&B::Ldd>,
         progress: &AttractorProgress,
-    ) -> Result<(LDDFunction, Option<LDDFunction>), MercError> {
+    ) -> Result<(B::Ldd, Option<B::Ldd>), MercError> {
         let mut z = u.clone();
         let mut todo = u.clone();
-        let mut z_outside = v.diff(&z)?;
+        let mut z_outside = self.manager.difference(v, &z)?;
         let mut strategy = if self.compute_strategy {
             Some(self.empty()?)
         } else {
@@ -322,32 +317,33 @@ impl SymbolicParityGame {
         progress.reset();
         let mut iteration = 0usize;
 
-        while !todo.is_empty() {
+        while !self.manager.is_empty(&todo) {
             if let Some(target) = target
-                && !target.intsec(&z)?.is_empty()
+                && !self.manager.is_empty(&self.manager.intersection(target, &z)?)
             {
                 return Ok((z, strategy));
             }
 
-            progress.print((iteration, num_vertices(&z)));
+            progress.print((iteration, num_vertices(&self.manager, &z)));
             trace!(
                 "attractor: iteration {iteration}, |Z| = {}, |todo| = {}",
-                num_vertices(&z),
-                num_vertices(&todo)
+                num_vertices(&self.manager, &z),
+                num_vertices(&self.manager, &todo)
             );
 
             let (pred, step_strategy) =
                 self.control_predecessors(alpha, &todo, &z_outside, &z_outside, vplayer, incomplete)?;
-            todo = pred.diff(&z)?;
+            todo = self.manager.difference(&pred, &z)?;
             if let Some(strategy) = &mut strategy {
-                *strategy = strategy.union(
+                *strategy = self.manager.union(
+                    strategy,
                     step_strategy
                         .as_ref()
                         .expect("control_predecessors returns Some when compute_strategy is set"),
                 )?;
             }
-            z = z.union(&todo)?;
-            z_outside = z_outside.diff(&todo)?;
+            z = self.manager.union(&z, &todo)?;
+            z_outside = self.manager.difference(&z_outside, &todo)?;
             iteration += 1;
         }
 
@@ -361,13 +357,13 @@ impl SymbolicParityGame {
     pub fn attractor_naive(
         &self,
         alpha: Player,
-        u: &LDDFunction,
-        v: &LDDFunction,
-        vplayer: &[LDDFunction; 2],
-        incomplete: Option<&LDDFunction>,
-        target: Option<&LDDFunction>,
+        u: &B::Ldd,
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+        target: Option<&B::Ldd>,
         progress: &AttractorProgress,
-    ) -> Result<(LDDFunction, Option<LDDFunction>), MercError> {
+    ) -> Result<(B::Ldd, Option<B::Ldd>), MercError> {
         let mut z = u.clone();
         let mut strategy = if self.compute_strategy {
             Some(self.empty()?)
@@ -380,31 +376,35 @@ impl SymbolicParityGame {
 
         loop {
             if let Some(target) = target
-                && !target.intsec(&z)?.is_empty()
+                && !self.manager.is_empty(&self.manager.intersection(target, &z)?)
             {
                 return Ok((z, strategy));
             }
 
-            progress.print((iteration, num_vertices(&z)));
-            trace!("attractor_naive: iteration {iteration}, |Z| = {}", num_vertices(&z));
+            progress.print((iteration, num_vertices(&self.manager, &z)));
+            trace!(
+                "attractor_naive: iteration {iteration}, |Z| = {}",
+                num_vertices(&self.manager, &z)
+            );
 
-            let outside = v.diff(&z)?;
+            let outside = self.manager.difference(v, &z)?;
             let (pred, step_strategy) =
                 self.control_predecessors(alpha, &z, &outside, &outside, vplayer, incomplete)?;
 
-            if pred.is_empty() {
+            if self.manager.is_empty(&pred) {
                 return Ok((z, strategy));
             }
 
             if let Some(strategy) = &mut strategy {
-                *strategy = strategy.union(
+                *strategy = self.manager.union(
+                    strategy,
                     step_strategy
                         .as_ref()
                         .expect("control_predecessors returns Some when compute_strategy is set"),
                 )?;
             }
 
-            z = z.union(&pred)?;
+            z = self.manager.union(&z, &pred)?;
             iteration += 1;
         }
     }
@@ -416,25 +416,33 @@ impl SymbolicParityGame {
     /// (`winning[Even] |= sinks ∩ Odd-owned`, `winning[Odd] |= sinks ∩ Even-owned`).
     pub fn compute_total_graph(
         &self,
-        v: &LDDFunction,
-        sinks: &LDDFunction,
-        winning: &mut [LDDFunction; 2],
-        strategy: &mut [Option<LDDFunction>; 2],
-        incomplete: Option<&LDDFunction>,
+        v: &B::Ldd,
+        sinks: &B::Ldd,
+        winning: &mut [B::Ldd; 2],
+        strategy: &mut [Option<B::Ldd>; 2],
+        incomplete: Option<&B::Ldd>,
         progress: &AttractorProgress,
-    ) -> Result<LDDFunction, MercError> {
+    ) -> Result<B::Ldd, MercError> {
         let vplayer = self.players(v)?;
 
         let complete_sinks = match incomplete {
-            Some(incomplete) => sinks.diff(incomplete)?,
+            Some(incomplete) => self.manager.difference(sinks, incomplete)?,
             None => sinks.clone(),
         };
 
-        if !complete_sinks.is_empty() {
-            winning[Player::Even.to_index()] =
-                winning[Player::Even.to_index()].union(&complete_sinks.intsec(&self.owned[Player::Odd.to_index()])?)?;
-            winning[Player::Odd.to_index()] =
-                winning[Player::Odd.to_index()].union(&complete_sinks.intsec(&self.owned[Player::Even.to_index()])?)?;
+        if !self.manager.is_empty(&complete_sinks) {
+            winning[Player::Even.to_index()] = self.manager.union(
+                &winning[Player::Even.to_index()],
+                &self
+                    .manager
+                    .intersection(&complete_sinks, &self.owned[Player::Odd.to_index()])?,
+            )?;
+            winning[Player::Odd.to_index()] = self.manager.union(
+                &winning[Player::Odd.to_index()],
+                &self
+                    .manager
+                    .intersection(&complete_sinks, &self.owned[Player::Even.to_index()])?,
+            )?;
         }
 
         let (w0, s0) = self.attractor(
@@ -462,39 +470,43 @@ impl SymbolicParityGame {
             let s0 = s0.expect("compute_strategy is set");
             let s1 = s1.expect("compute_strategy is set");
             strategy[Player::Even.to_index()] = Some(match strategy[Player::Even.to_index()].take() {
-                Some(existing) => existing.union(&s0)?,
+                Some(existing) => self.manager.union(&existing, &s0)?,
                 None => s0,
             });
             strategy[Player::Odd.to_index()] = Some(match strategy[Player::Odd.to_index()].take() {
-                Some(existing) => existing.union(&s1)?,
+                Some(existing) => self.manager.union(&existing, &s1)?,
                 None => s1,
             });
         }
 
-        Ok(v.diff(&winning[0])?.diff(&winning[1])?)
+        self.manager
+            .difference(&self.manager.difference(v, &winning[0])?, &winning[1])
     }
 
     /// Returns the vertices of `v` with even priority and with odd priority excluding sinks/
-    pub fn parity(&self, v: &LDDFunction) -> Result<[LDDFunction; 2], MercError> {
+    pub fn parity(&self, v: &B::Ldd) -> Result<[B::Ldd; 2], MercError> {
         let mut parity = [self.empty()?, self.empty()?];
         for (&priority, block) in &self.priorities {
             let i = Player::from_priority(priority).to_index();
-            parity[i] = parity[i].union(block)?;
+            parity[i] = self.manager.union(&parity[i], block)?;
         }
 
-        let non_sinks = v.diff(&self.sinks(v, v)?)?;
-        Ok([non_sinks.intsec(&parity[0])?, non_sinks.intsec(&parity[1])?])
+        let non_sinks = self.manager.difference(v, &self.sinks(v, v)?)?;
+        Ok([
+            self.manager.intersection(&non_sinks, &parity[0])?,
+            self.manager.intersection(&non_sinks, &parity[1])?,
+        ])
     }
 
     /// Returns the vertices of `v` whose priority is at most `c`.
-    pub fn vertices_with_priority_at_most(&self, v: &LDDFunction, c: Priority) -> Result<LDDFunction, MercError> {
+    pub fn vertices_with_priority_at_most(&self, v: &B::Ldd, c: Priority) -> Result<B::Ldd, MercError> {
         let mut below = self.empty()?;
         for (&priority, block) in &self.priorities {
             if priority <= c {
-                below = below.union(block)?;
+                below = self.manager.union(&below, block)?;
             }
         }
-        Ok(v.intsec(&below)?)
+        self.manager.intersection(v, &below)
     }
 
     /// Computes the monotone attractor set of `u` for player `alpha` at priority `c` within `v`:
@@ -503,33 +515,33 @@ impl SymbolicParityGame {
     #[allow(clippy::too_many_arguments)]
     pub fn monotone_attractor(
         &self,
-        u: &LDDFunction,
+        u: &B::Ldd,
         alpha: Player,
         c: Priority,
-        v: &LDDFunction,
-        vplayer: &[LDDFunction; 2],
-        incomplete: Option<&LDDFunction>,
-        target: Option<&LDDFunction>,
-    ) -> Result<LDDFunction, MercError> {
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+        target: Option<&B::Ldd>,
+    ) -> Result<B::Ldd, MercError> {
         let vc = self.vertices_with_priority_at_most(v, c)?;
 
         let mut z = self.empty()?;
         let mut todo = u.clone();
         let mut z_outside = v.clone();
 
-        while !todo.is_empty() {
+        while !self.manager.is_empty(&todo) {
             if let Some(target) = target
-                && !target.intsec(&z)?.is_empty()
+                && !self.manager.is_empty(&self.manager.intersection(target, &z)?)
             {
                 return Ok(z);
             }
 
-            let search_target = todo.union(u)?;
-            let outside = z_outside.diff(u)?;
+            let search_target = self.manager.union(&todo, u)?;
+            let outside = self.manager.difference(&z_outside, u)?;
             let (pred, _) = self.control_predecessors(alpha, &search_target, v, &outside, vplayer, incomplete)?;
-            todo = vc.intsec(&pred.diff(&z)?)?;
-            z = z.union(&todo)?;
-            z_outside = z_outside.diff(&todo)?;
+            todo = self.manager.intersection(&vc, &self.manager.difference(&pred, &z)?)?;
+            z = self.manager.union(&z, &todo)?;
+            z_outside = self.manager.difference(&z_outside, &todo)?;
         }
 
         Ok(z)
@@ -545,20 +557,19 @@ impl SymbolicParityGame {
     pub fn safe_vertices(
         &self,
         alpha: Player,
-        v: &LDDFunction,
-        incomplete: &LDDFunction,
+        v: &B::Ldd,
+        incomplete: &B::Ldd,
         progress: &AttractorProgress,
-    ) -> Result<LDDFunction, MercError> {
+    ) -> Result<B::Ldd, MercError> {
         let vplayer = self.players(v)?;
         let opponent = alpha.opponent();
 
         let sinks_of_incomplete = self.sinks(incomplete, v)?;
-        let seed = incomplete
-            .intsec(&vplayer[opponent.to_index()])?
-            .union(&sinks_of_incomplete)?;
+        let seed = self.manager.intersection(incomplete, &vplayer[opponent.to_index()])?;
+        let seed = self.manager.union(&seed, &sinks_of_incomplete)?;
 
         let (attracted, _) = self.attractor(opponent, &seed, v, &vplayer, None, None, progress)?;
-        Ok(v.diff(&attracted)?)
+        self.manager.difference(v, &attracted)
     }
 
     /// One-shot control-predecessors computation, with `outside` computed automatically as `v \
@@ -566,12 +577,12 @@ impl SymbolicParityGame {
     pub fn control_predecessors_within(
         &self,
         alpha: Player,
-        u: &LDDFunction,
-        v: &LDDFunction,
-        vplayer: &[LDDFunction; 2],
-        incomplete: Option<&LDDFunction>,
-    ) -> Result<LDDFunction, MercError> {
-        let outside = v.diff(u)?;
+        u: &B::Ldd,
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+    ) -> Result<B::Ldd, MercError> {
+        let outside = self.manager.difference(v, u)?;
         Ok(self.control_predecessors(alpha, u, v, &outside, vplayer, incomplete)?.0)
     }
 
@@ -583,9 +594,9 @@ impl SymbolicParityGame {
     /// projecting it onto the group's own read positions and testing membership of
     /// `owned[alpha]`; every other row passes through unchanged. This requires every group's read
     /// positions to determine the owner of its source vertex.
-    pub fn apply_strategy(&self, alpha: Player, strategy: &LDDFunction) -> Result<Self, MercError> {
+    pub fn apply_strategy(&self, alpha: Player, strategy: &B::Ldd) -> Result<Self, MercError> {
         let all_vertices = self.vertices();
-        let strategy_is_empty = strategy.is_empty();
+        let strategy_is_empty = self.manager.is_empty(strategy);
         let alpha_vertices = &self.owned[alpha.to_index()];
 
         // The interleaved cartesian product doesn't depend on the group; only its projection onto
@@ -594,30 +605,28 @@ impl SymbolicParityGame {
 
         let mut relations = Vec::with_capacity(self.relations.len());
         for relation in &self.relations {
-            let keep: Vec<Value> = relation
+            let keep: Vec<usize> = relation
                 .read_indices
                 .iter()
-                .map(|&r| 2 * r)
-                .chain(relation.write_indices.iter().map(|&w| 2 * w + 1))
+                .map(|&r| 2 * r as usize)
+                .chain(relation.write_indices.iter().map(|&w| 2 * w as usize + 1))
                 .collect();
-            let projection_meta = self
-                .manager
-                .with_manager_shared(|m| LDDFunction::projection_meta(m, &keep))?;
+            let projection_meta = self.manager.projection_meta(&keep)?;
 
             // The rows of this group whose source is `alpha`-owned, in the group's own
             // read/write shape.
-            let alpha_rows = alpha_rows_full.project(&projection_meta)?;
-            let alpha_part = relation.relation.intsec(&alpha_rows)?;
-            let other_part = relation.relation.diff(&alpha_part)?;
+            let alpha_rows = self.manager.project(&alpha_rows_full, &projection_meta)?;
+            let alpha_part = self.manager.intersection(&relation.relation, &alpha_rows)?;
+            let other_part = self.manager.difference(&relation.relation, &alpha_part)?;
 
             let restricted_alpha_part = if strategy_is_empty {
                 self.empty()?
             } else {
-                let projected_strategy = strategy.project(&projection_meta)?;
-                alpha_part.intsec(&projected_strategy)?
+                let projected_strategy = self.manager.project(strategy, &projection_meta)?;
+                self.manager.intersection(&alpha_part, &projected_strategy)?
             };
 
-            let new_relation = other_part.union(&restricted_alpha_part)?;
+            let new_relation = self.manager.union(&other_part, &restricted_alpha_part)?;
 
             relations.push(SymbolicRelation {
                 relation: new_relation,
@@ -639,17 +648,21 @@ impl SymbolicParityGame {
 }
 
 /// Prints per-priority and per-owner vertex counts.
-impl fmt::Display for SymbolicParityGame {
+impl<B: LddBackend> fmt::Display for SymbolicParityGame<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (priority, block) in &self.priorities {
-            writeln!(f, "priority {priority}: {} vertices", num_vertices(block))?;
+            writeln!(
+                f,
+                "priority {priority}: {} vertices",
+                num_vertices(&self.manager, block)
+            )?;
         }
 
         write!(
             f,
             "{} even vertices and {} odd vertices",
-            num_vertices(&self.owned[Player::Even.to_index()]),
-            num_vertices(&self.owned[Player::Odd.to_index()])
+            num_vertices(&self.manager, &self.owned[Player::Even.to_index()]),
+            num_vertices(&self.manager, &self.owned[Player::Odd.to_index()])
         )
     }
 }

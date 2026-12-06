@@ -28,7 +28,7 @@ Various tools have been implemented so far:
  - `merc-ltsgraph` is a GUI tool to visualize LTSs, rendering either on the CPU or the GPU, located in the `tools/gui` workspace.
  - `merc-sym` computes the reachable states of a symbolic state space given in Sylvan's binary `.ldd` format, or the mCRL2 symbolic binary `.sym` format, using either LDDs or BDDs. It can also reduce symbolic LTSs, convert them to explicit LTSs, and compute orderings with `kahypar` using the MINCE algorithm.
 
-The symbolic tools (`merc-sym`, `merc-lps` and `merc-pbes`) use [OxiDD](https://oxidd.net/) for their decision diagrams by default. Built with the `sylvan` feature, for example `cargo build --release --bin merc-sym --features merc-sym/sylvan`, they also accept `--backend sylvan` to use [Sylvan](https://github.com/trolando/sylvan) instead. Sylvan cannot change the variable order, so `merc-sym reduce strong-bisim` needs OxiDD, and the symbolic parity game solver of `merc-pbes solve-symbolic` only works on OxiDD.
+The symbolic tools (`merc-sym`, `merc-lps` and `merc-pbes`) use [OxiDD](https://oxidd.net/) for their decision diagrams by default. Built with the `sylvan` feature, for example `cargo build --release --bin merc-sym --features merc-sym/sylvan`, they also accept `--backend sylvan` to use [Sylvan](https://github.com/trolando/sylvan) instead. Sylvan cannot change the variable order, so `merc-sym reduce strong-bisim` needs OxiDD.
 
 Various crates are also published on [crates.io](https://crates.io/users/mlaveaux), see the [crates](./crates) directory for an overview.
 

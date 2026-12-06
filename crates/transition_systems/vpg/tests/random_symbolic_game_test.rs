@@ -1,11 +1,12 @@
 use rand::RngExt;
 
+mod backends;
+
 use merc_io::DumpFiles;
+use merc_symbolic::LddBackend;
 use merc_symbolic::element_of;
 use merc_utilities::random_test;
 
-use merc_symbolic::LDD_CACHE_CAPACITY;
-use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_vpg::AttractorProgress;
 use merc_vpg::PG;
 use merc_vpg::Player;
@@ -24,21 +25,17 @@ fn silent_attractor_progress() -> AttractorProgress {
 /// Round-trips a random explicit parity game through the symbolic encoding and the
 /// [`merc_vpg::convert_symbolic_parity_game`] oracle, checking that owners,
 /// priorities and edges all survive.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_random_symbolic_game_round_trip() {
+fn check_random_symbolic_game_round_trip<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let files = DumpFiles::new("test_random_symbolic_game_round_trip");
         let game = random_parity_game(rng, true, 40, 5, 3);
         files.dump("input.pg", |writer| write_pg(writer, &game)).unwrap();
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
         let (symbolic, all_vertices, cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+            encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
-        let (decoded, decoded_cubes) = convert_symbolic_parity_game(&manager, &symbolic, &all_vertices).unwrap();
+        let (decoded, decoded_cubes) = convert_symbolic_parity_game(manager, &symbolic, &all_vertices).unwrap();
 
         assert_eq!(decoded.num_of_vertices(), game.num_of_vertices());
         assert_eq!(decoded.num_of_edges(), game.num_of_edges());
@@ -66,23 +63,19 @@ fn test_random_symbolic_game_round_trip() {
 
 /// The vertices with no outgoing edge in a non-total random game are exactly the sinks
 /// reported by [`merc_vpg::SymbolicParityGame::sinks`].
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_random_symbolic_game_sinks_match_explicit_deadlocks() {
+fn check_random_symbolic_game_sinks_match_explicit_deadlocks<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, false, 40, 5, 3);
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
         let (symbolic, all_vertices, cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+            encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
         let sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
 
         for v in game.iter_vertices() {
             let is_explicit_deadlock = game.outgoing_edges(v).next().is_none();
-            let is_symbolic_sink = element_of(&manager, &cubes[*v], &sinks);
+            let is_symbolic_sink = element_of(manager, &cubes[*v], &sinks);
             assert_eq!(is_symbolic_sink, is_explicit_deadlock, "vertex {v}");
         }
     });
@@ -94,18 +87,14 @@ fn test_random_symbolic_game_sinks_match_explicit_deadlocks() {
 /// not just that both terminate.
 ///
 /// The Strategies do not have to be identical.
-#[test]
-#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_attractor_naive_matches_attractor() {
+fn check_attractor_naive_matches_attractor<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, true, 40, 5, 3);
-
-        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let radix = rng.random_range(2..=5);
         let num_groups = rng.random_range(1..=3);
         let compute_strategy = rng.random_bool(0.5);
         let (symbolic, all_vertices, _cubes) =
-            encode_parity_game(&manager, &game, rng, radix, num_groups, compute_strategy).unwrap();
+            encode_parity_game(manager, &game, rng, radix, num_groups, compute_strategy).unwrap();
 
         let alpha = if rng.random_bool(0.5) {
             Player::Even
@@ -148,3 +137,9 @@ fn test_attractor_naive_matches_attractor() {
         }
     });
 }
+
+backends::backend_tests!(
+    test_random_symbolic_game_round_trip => check_random_symbolic_game_round_trip,
+    test_random_symbolic_game_sinks_match_explicit_deadlocks => check_random_symbolic_game_sinks_match_explicit_deadlocks,
+    test_attractor_naive_matches_attractor => check_attractor_naive_matches_attractor,
+);

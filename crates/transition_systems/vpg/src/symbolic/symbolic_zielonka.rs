@@ -4,10 +4,9 @@ use log::debug;
 use log::info;
 use log::trace;
 
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
-
 use merc_io::TimeProgress;
+use merc_symbolic::LddBackend;
+use merc_symbolic::OxiddBackend;
 use merc_symbolic::SatCount;
 use merc_symbolic::merge;
 use merc_utilities::MercError;
@@ -25,18 +24,19 @@ pub type RecursionProgress = TimeProgress<(usize, SatCount)>;
 ///
 /// `strategy[Player::to_index()]` is `None` unless the [`SymbolicParityGame`] this solution was
 /// computed for was built with `compute_strategy: true`.
-pub struct SymbolicSolution {
-    pub winning: [LDDFunction; 2],
-    pub strategy: [Option<LDDFunction>; 2],
+pub struct SymbolicSolution<B: LddBackend = OxiddBackend> {
+    pub winning: [B::Ldd; 2],
+    pub strategy: [Option<B::Ldd>; 2],
 }
 
-impl SymbolicSolution {
+impl<B: LddBackend> SymbolicSolution<B> {
     /// Returns the winner of `vertex`, or `None` if `vertex` was not part of the solved game.
-    pub fn winner(&self, vertex: &LDDFunction) -> Option<Player> {
-        if includes(&self.winning[Player::Even.to_index()], vertex).expect("LDD operation should not run out of memory")
+    pub fn winner(&self, manager: &B, vertex: &B::Ldd) -> Option<Player> {
+        if includes(manager, &self.winning[Player::Even.to_index()], vertex)
+            .expect("LDD operation should not run out of memory")
         {
             Some(Player::Even)
-        } else if includes(&self.winning[Player::Odd.to_index()], vertex)
+        } else if includes(manager, &self.winning[Player::Odd.to_index()], vertex)
             .expect("LDD operation should not run out of memory")
         {
             Some(Player::Odd)
@@ -46,25 +46,25 @@ impl SymbolicSolution {
     }
 }
 
-/// Returns whether `vertex` is a subset of `winning` (mCRL2's Sylvan-native `includes`, which
-/// oxidd has no equivalent for).
-pub(crate) fn includes(winning: &LDDFunction, vertex: &LDDFunction) -> Result<bool, MercError> {
-    Ok(vertex.diff(winning)?.is_empty())
+/// Returns whether `vertex` is a subset of `winning`, computed as `vertex \ winning = ∅` since the
+/// [`LddBackend`] has no inclusion test.
+pub(crate) fn includes<B: LddBackend>(manager: &B, winning: &B::Ldd, vertex: &B::Ldd) -> Result<bool, MercError> {
+    Ok(manager.is_empty(&manager.difference(vertex, winning)?))
 }
 
 /// An extended parity game, which includes the initial vertex and the deadlock
 /// vertices (sinks).
-pub struct ExtendedParityGame {
+pub struct ExtendedParityGame<B: LddBackend = OxiddBackend> {
     /// The symbolic parity game to solve.
-    pub game: SymbolicParityGame,
+    pub game: SymbolicParityGame<B>,
     /// The initial vertex whose winner is sought.
-    pub initial_vertex: LDDFunction,
+    pub initial_vertex: B::Ldd,
     /// The deadlock vertices to resolve.
-    pub sinks: LDDFunction,
+    pub sinks: B::Ldd,
 }
 
-impl ExtendedParityGame {
-    pub fn new(game: SymbolicParityGame, initial_vertex: LDDFunction, sinks: LDDFunction) -> Self {
+impl<B: LddBackend> ExtendedParityGame<B> {
+    pub fn new(game: SymbolicParityGame<B>, initial_vertex: B::Ldd, sinks: B::Ldd) -> Self {
         Self {
             game,
             initial_vertex,
@@ -76,13 +76,14 @@ impl ExtendedParityGame {
 /// Computes the total graph of `epg.game` with respect to `epg.sinks` and the
 /// current winning sets, and returns early with the accumulated
 /// [`SymbolicSolution`] if `epg.initial_vertex` is already resolved.
-pub(crate) fn total_graph_with_early_exit(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    winning: &mut [LDDFunction; 2],
-    strategy: &mut [Option<LDDFunction>; 2],
+pub(crate) fn total_graph_with_early_exit<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    winning: &mut [B::Ldd; 2],
+    strategy: &mut [Option<B::Ldd>; 2],
     attractor_progress: &AttractorProgress,
-) -> Result<ControlFlow<SymbolicSolution, LDDFunction>, MercError> {
+) -> Result<ControlFlow<SymbolicSolution<B>, B::Ldd>, MercError> {
+    let m = epg.game.manager();
     let total = epg.game.compute_total_graph(
         epg.game.vertices(),
         &epg.sinks,
@@ -92,7 +93,7 @@ pub(crate) fn total_graph_with_early_exit(
         attractor_progress,
     )?;
 
-    if includes(&winning[0], &epg.initial_vertex)? || includes(&winning[1], &epg.initial_vertex)? {
+    if includes(m, &winning[0], &epg.initial_vertex)? || includes(m, &winning[1], &epg.initial_vertex)? {
         return Ok(ControlFlow::Break(SymbolicSolution {
             winning: winning.clone(),
             strategy: strategy.clone(),
@@ -107,12 +108,13 @@ pub(crate) fn total_graph_with_early_exit(
 ///
 /// When `allow_early_termination` is true, the solver will terminate as soon as
 /// `epg.initial_vertex` is resolved.
-pub fn solve_symbolic_zielonka(
-    epg: &ExtendedParityGame,
+pub fn solve_symbolic_zielonka<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
     allow_early_termination: bool,
-) -> Result<(Player, SymbolicSolution), MercError> {
+) -> Result<(Player, SymbolicSolution<B>), MercError> {
     let game = &epg.game;
-    let empty = game.manager().with_manager_shared(LDDFunction::empty_set);
+    let m = game.manager();
+    let empty = m.empty_set();
     let mut winning = [empty.clone(), empty];
     let mut strategy = empty_strategy_pair(game)?;
     let attractor_progress = new_attractor_progress();
@@ -127,19 +129,19 @@ pub fn solve_symbolic_zielonka(
     )?;
 
     let already_resolved = allow_early_termination
-        && (includes(&winning[0], &epg.initial_vertex)? || includes(&winning[1], &epg.initial_vertex)?);
+        && (includes(m, &winning[0], &epg.initial_vertex)? || includes(m, &winning[1], &epg.initial_vertex)?);
 
     if !already_resolved {
         let recursion_progress = new_recursion_progress();
         let solution = zielonka(game, &total, &recursion_progress, &attractor_progress)?;
-        winning[0] = winning[0].union(&solution.winning[0])?;
-        winning[1] = winning[1].union(&solution.winning[1])?;
-        union_strategy_pair_in_place(&mut strategy, solution.strategy)?;
+        winning[0] = m.union(&winning[0], &solution.winning[0])?;
+        winning[1] = m.union(&winning[1], &solution.winning[1])?;
+        union_strategy_pair_in_place(m, &mut strategy, solution.strategy)?;
     }
 
-    if includes(&winning[0], &epg.initial_vertex)? {
+    if includes(m, &winning[0], &epg.initial_vertex)? {
         Ok((Player::Even, SymbolicSolution { winning, strategy }))
-    } else if includes(&winning[1], &epg.initial_vertex)? {
+    } else if includes(m, &winning[1], &epg.initial_vertex)? {
         Ok((Player::Odd, SymbolicSolution { winning, strategy }))
     } else {
         Err("solve_symbolic_zielonka: initial vertex was not resolved by the solver".into())
@@ -170,9 +172,11 @@ fn new_recursion_progress() -> RecursionProgress {
 
 /// `[None, None]` when `game` was not built with `compute_strategy`, otherwise `[Some(∅),
 /// Some(∅)]` — the accumulator [`SymbolicParityGame::compute_total_graph`] grows in place.
-pub(crate) fn empty_strategy_pair(game: &SymbolicParityGame) -> Result<[Option<LDDFunction>; 2], MercError> {
+pub(crate) fn empty_strategy_pair<B: LddBackend>(
+    game: &SymbolicParityGame<B>,
+) -> Result<[Option<B::Ldd>; 2], MercError> {
     if game.compute_strategy() {
-        let empty = game.manager().with_manager_shared(LDDFunction::empty_set);
+        let empty = game.manager().empty_set();
         Ok([Some(empty.clone()), Some(empty)])
     } else {
         Ok([None, None])
@@ -181,13 +185,14 @@ pub(crate) fn empty_strategy_pair(game: &SymbolicParityGame) -> Result<[Option<L
 
 /// Unions `addition` (a `zielonka` result's strategy) into `strategy` in place, player by player;
 /// a no-op on whichever players are not being tracked (i.e. `compute_strategy` is not set).
-fn union_strategy_pair_in_place(
-    strategy: &mut [Option<LDDFunction>; 2],
-    addition: [Option<LDDFunction>; 2],
+fn union_strategy_pair_in_place<B: LddBackend>(
+    m: &B,
+    strategy: &mut [Option<B::Ldd>; 2],
+    addition: [Option<B::Ldd>; 2],
 ) -> Result<(), MercError> {
     for (existing, addition) in strategy.iter_mut().zip(addition) {
         if let (Some(existing), Some(addition)) = (existing.as_mut(), addition) {
-            *existing = existing.union(&addition)?;
+            *existing = m.union(existing, &addition)?;
         }
     }
     Ok(())
@@ -199,27 +204,28 @@ fn union_strategy_pair_in_place(
 /// `v` must be deadlock-free (every vertex has an outgoing edge staying within `v`) — callers
 /// route it through [`SymbolicParityGame::compute_total_graph`] first to guarantee this. On
 /// return, `winning[0]` and `winning[1]` partition `v` exactly.
-pub(crate) fn zielonka(
-    game: &SymbolicParityGame,
-    v: &LDDFunction,
+pub(crate) fn zielonka<B: LddBackend>(
+    game: &SymbolicParityGame<B>,
+    v: &B::Ldd,
     recursion_progress: &RecursionProgress,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     recursion_progress.reset();
     zielonka_rec(game, v, 0, recursion_progress, attractor_progress)
 }
 
 /// The recursive worker behind [`zielonka`]; see there for the entry point.
-fn zielonka_rec(
-    game: &SymbolicParityGame,
-    v: &LDDFunction,
+fn zielonka_rec<B: LddBackend>(
+    game: &SymbolicParityGame<B>,
+    v: &B::Ldd,
     depth: usize,
     recursion_progress: &RecursionProgress,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     let indent = Repeat::new(" ", depth);
+    let m = game.manager();
 
-    if v.is_empty() {
+    if m.is_empty(v) {
         let empty = empty_set(game)?;
         let strategy = empty_strategy_pair(game)?;
         return Ok(SymbolicSolution {
@@ -228,7 +234,7 @@ fn zielonka_rec(
         });
     }
 
-    recursion_progress.print((depth, num_vertices(v)));
+    recursion_progress.print((depth, num_vertices(m, v)));
 
     let vplayer = game.players(v)?;
     let (priority, u) = game
@@ -239,38 +245,37 @@ fn zielonka_rec(
 
     debug!(
         "{indent}zielonka: |V| = {}, priority = {priority}, player = {alpha}",
-        num_vertices(v)
+        num_vertices(m, v)
     );
     trace!(
         "{indent}U (highest priority vertices) has {} elements",
-        num_vertices(&u)
+        num_vertices(m, &u)
     );
 
     let (a, a_strategy) = game.attractor(alpha, &u, v, &vplayer, None, None, attractor_progress)?;
-    trace!("{indent}A (attractor of U) has {} elements", num_vertices(&a));
+    trace!("{indent}A (attractor of U) has {} elements", num_vertices(m, &a));
 
-    let v_minus_a = v.diff(&a)?;
+    let v_minus_a = m.difference(v, &a)?;
     let solution_v_minus_a = zielonka_rec(game, &v_minus_a, depth + 1, recursion_progress, attractor_progress)?;
 
-    let solution = if solution_v_minus_a.winning[not_alpha.to_index()].is_empty() {
+    let solution = if m.is_empty(&solution_v_minus_a.winning[not_alpha.to_index()]) {
         let mut winning = [empty_set(game)?, empty_set(game)?];
-        winning[alpha.to_index()] = a.union(&solution_v_minus_a.winning[alpha.to_index()])?;
+        winning[alpha.to_index()] = m.union(&a, &solution_v_minus_a.winning[alpha.to_index()])?;
 
         let mut strategy = empty_strategy_pair(game)?;
         if game.compute_strategy() {
             // `a_strategy` has no move for U itself (the attractor's target, not something pulled
             // in). Seed it with `merge(U ∩ Vplayer[alpha], v)`, later cut down to real edges by
             // `apply_strategy`.
-            let u_alpha = u.intsec(&vplayer[alpha.to_index()])?;
+            let u_alpha = m.intersection(&u, &vplayer[alpha.to_index()])?;
             let extra = merge(game.manager(), &u_alpha, v)?;
-            let combined = a_strategy
-                .expect("compute_strategy is set")
-                .union(
-                    solution_v_minus_a.strategy[alpha.to_index()]
-                        .as_ref()
-                        .expect("compute_strategy is set"),
-                )?
-                .union(&extra)?;
+            let combined = m.union(
+                a_strategy.as_ref().expect("compute_strategy is set"),
+                solution_v_minus_a.strategy[alpha.to_index()]
+                    .as_ref()
+                    .expect("compute_strategy is set"),
+            )?;
+            let combined = m.union(&combined, &extra)?;
 
             strategy[alpha.to_index()] = Some(combined);
         }
@@ -288,20 +293,25 @@ fn zielonka_rec(
         )?;
         trace!(
             "{indent}B (attractor of the opponent's win in V \\ A) has {} elements",
-            num_vertices(&b)
+            num_vertices(m, &b)
         );
 
-        let v_minus_b = v.diff(&b)?;
+        let v_minus_b = m.difference(v, &b)?;
         let mut solution = zielonka_rec(game, &v_minus_b, depth + 1, recursion_progress, attractor_progress)?;
-        solution.winning[not_alpha.to_index()] = solution.winning[not_alpha.to_index()].union(&b)?;
+        solution.winning[not_alpha.to_index()] = m.union(&solution.winning[not_alpha.to_index()], &b)?;
 
         if game.compute_strategy() {
             let i = not_alpha.to_index();
-            let combined = solution_v_minus_a.strategy[i]
-                .as_ref()
-                .expect("compute_strategy is set")
-                .union(b_strategy.as_ref().expect("compute_strategy is set"))?
-                .union(solution.strategy[i].as_ref().expect("compute_strategy is set"))?;
+            let combined = m.union(
+                solution_v_minus_a.strategy[i]
+                    .as_ref()
+                    .expect("compute_strategy is set"),
+                b_strategy.as_ref().expect("compute_strategy is set"),
+            )?;
+            let combined = m.union(
+                &combined,
+                solution.strategy[i].as_ref().expect("compute_strategy is set"),
+            )?;
             solution.strategy[i] = Some(combined);
         }
 
@@ -310,7 +320,7 @@ fn zielonka_rec(
 
     #[cfg(debug_assertions)]
     {
-        let partition = solution.winning[0].union(&solution.winning[1])?;
+        let partition = m.union(&solution.winning[0], &solution.winning[1])?;
         debug_assert!(partition == *v, "zielonka: winning sets must partition V");
     }
 
@@ -318,18 +328,16 @@ fn zielonka_rec(
 }
 
 /// Returns an empty set in the same manager as `game`.
-pub(crate) fn empty_set(game: &SymbolicParityGame) -> Result<LDDFunction, MercError> {
-    Ok(game.manager().with_manager_shared(LDDFunction::empty_set))
+pub(crate) fn empty_set<B: LddBackend>(game: &SymbolicParityGame<B>) -> Result<B::Ldd, MercError> {
+    Ok(game.manager().empty_set())
 }
 
 #[cfg(test)]
 mod tests {
-    use merc_symbolic::LDD_CACHE_CAPACITY;
-    use merc_symbolic::LDD_NODE_CAPACITY;
-    use rand::RngExt;
+    use merc_symbolic::LddBackend;
 
-    use oxidd::ManagerRef;
-    use oxidd::ldd::LDDFunction;
+    use crate::test_backends::backend_tests;
+    use rand::RngExt;
 
     use merc_io::DumpFiles;
     use merc_utilities::random_test;
@@ -347,36 +355,30 @@ mod tests {
 
     /// Cross-checks [`solve_symbolic_zielonka`] against the explicit [`solve_zielonka`] on random
     /// total games.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_symbolic_zielonka_solver() {
+    fn check_random_symbolic_zielonka_solver<B: LddBackend>(manager: &B) {
         random_test(100, |rng| {
             let files = DumpFiles::new("test_random_symbolic_zielonka_solver");
             let game = random_parity_game(rng, true, 20, 5, 3);
             files.dump("input.pg", |writer| write_pg(writer, &game)).unwrap();
 
             let (expected, _) = solve_zielonka(&game, false);
-
-            let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
             let radix = rng.random_range(2..=5);
             let num_groups = rng.random_range(1..=3);
             let (symbolic, all_vertices, cubes) =
-                encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+                encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
             let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-            assert!(empty_sinks.is_empty(), "a total game must have no sinks");
+            assert!(manager.is_empty(&empty_sinks), "a total game must have no sinks");
 
-            let initial = manager
-                .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-                .unwrap();
+            let initial = manager.singleton(&cubes[0]).unwrap();
             let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
             let (_, solution) = solve_symbolic_zielonka(&epg, true).unwrap();
 
             for v in game.iter_vertices() {
-                let vertex = manager
-                    .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[*v]))
-                    .unwrap();
-                let symbolic_winner = solution.winner(&vertex).expect("every vertex should be solved");
+                let vertex = manager.singleton(&cubes[*v]).unwrap();
+                let symbolic_winner = solution
+                    .winner(manager, &vertex)
+                    .expect("every vertex should be solved");
                 let expected_winner = if expected[Player::Even.to_index()][*v] {
                     Player::Even
                 } else {
@@ -396,9 +398,7 @@ mod tests {
     /// `solve_symbolic_zielonka(..., false)` fully solves the game (needed to cross-check every
     /// vertex against the oracle below, not just the initial one),
     /// `solve_symbolic_zielonka(..., true)` on the same game must agree with it there.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_symbolic_zielonka_solver_non_total() {
+    fn check_random_symbolic_zielonka_solver_non_total<B: LddBackend>(manager: &B) {
         random_test(100, |rng| {
             // See the same-sized game in `test_random_symbolic_zielonka_solver` above.
             let game = random_parity_game(rng, false, 20, 5, 3);
@@ -408,29 +408,25 @@ mod tests {
             // `verify_symbolic_solution`'s decode path, since both need the same convention).
             let expected_game = make_parity_game_total(&game);
             let (expected, _) = solve_zielonka(&expected_game, false);
-
-            let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
             let radix = rng.random_range(2..=5);
             let num_groups = rng.random_range(1..=3);
             let (symbolic, all_vertices, cubes) =
-                encode_parity_game(&manager, &game, rng, radix, num_groups, false).unwrap();
+                encode_parity_game(manager, &game, rng, radix, num_groups, false).unwrap();
 
             let sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
-            let initial = manager
-                .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[0]))
-                .unwrap();
+            let initial = manager.singleton(&cubes[0]).unwrap();
 
             let epg = ExtendedParityGame::new(symbolic, initial, sinks);
             let (_, solution) = solve_symbolic_zielonka(&epg, false).unwrap();
 
             let (early_winner, _) = solve_symbolic_zielonka(&epg, true).unwrap();
-            assert_eq!(Some(early_winner), solution.winner(&epg.initial_vertex));
+            assert_eq!(Some(early_winner), solution.winner(manager, &epg.initial_vertex));
 
             for v in game.iter_vertices() {
-                let vertex = manager
-                    .with_manager_shared(|m| LDDFunction::singleton(m, &cubes[*v]))
-                    .unwrap();
-                let symbolic_winner = solution.winner(&vertex).expect("every vertex should be solved");
+                let vertex = manager.singleton(&cubes[*v]).unwrap();
+                let symbolic_winner = solution
+                    .winner(manager, &vertex)
+                    .expect("every vertex should be solved");
                 let expected_winner = if expected[Player::Even.to_index()][*v] {
                     Player::Even
                 } else {
@@ -440,4 +436,9 @@ mod tests {
             }
         });
     }
+
+    backend_tests!(
+        test_random_symbolic_zielonka_solver => check_random_symbolic_zielonka_solver,
+        test_random_symbolic_zielonka_solver_non_total => check_random_symbolic_zielonka_solver_non_total,
+    );
 }

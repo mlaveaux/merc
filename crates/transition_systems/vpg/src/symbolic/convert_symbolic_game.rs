@@ -1,11 +1,8 @@
-use oxidd::ManagerRef;
-use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
 use rustc_hash::FxBuildHasher;
 use streaming_iterator::StreamingIterator;
 
 use merc_collections::IndexedSet;
+use merc_symbolic::LddBackend;
 use merc_symbolic::element_of;
 use merc_symbolic::iter;
 use merc_utilities::MercError;
@@ -22,12 +19,12 @@ use crate::VertexIndex;
 /// Returns the explicit game together with the `vertex index → cube` mapping,
 /// so a caller (or a test) can translate back to the original symbolic
 /// vertices.
-pub fn convert_symbolic_parity_game(
-    manager: &LDDManagerRef,
-    game: &SymbolicParityGame,
-    vertices: &LDDFunction,
-) -> Result<(ParityGame, Vec<Vec<Value>>), MercError> {
-    let mut index: IndexedSet<Vec<Value>, FxBuildHasher> = IndexedSet::new();
+pub fn convert_symbolic_parity_game<B: LddBackend>(
+    manager: &B,
+    game: &SymbolicParityGame<B>,
+    vertices: &B::Ldd,
+) -> Result<(ParityGame, Vec<Vec<u32>>), MercError> {
+    let mut index: IndexedSet<Vec<u32>, FxBuildHasher> = IndexedSet::new();
     let mut cube_iter = iter(manager, vertices);
     while let Some(cube) = cube_iter.next() {
         index.insert(cube.clone());
@@ -53,8 +50,8 @@ pub fn convert_symbolic_parity_game(
 
         builder.add_vertex(vertex, owner, priority);
 
-        let singleton = manager.with_manager_shared(|m| LDDFunction::singleton(m, cube))?;
-        let successors = game.successors(&singleton)?.intsec(vertices)?;
+        let singleton = manager.singleton(cube)?;
+        let successors = manager.intersection(&game.successors(&singleton)?, vertices)?;
 
         let mut successor_iter = iter(manager, &successors);
         while let Some(successor) = successor_iter.next() {

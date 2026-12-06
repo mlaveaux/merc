@@ -1,7 +1,6 @@
 use std::ops::ControlFlow;
 
-use oxidd::ldd::LDDFunction;
-
+use merc_symbolic::LddBackend;
 use merc_symbolic::merge;
 use merc_utilities::MercError;
 
@@ -24,21 +23,21 @@ use crate::symbolic::symbolic_zielonka::zielonka;
 ///
 /// [`Self::Restricted`] is not cheaper than [`Self::Safe`]: [`Self::resolve`] pays two extra full
 /// `safe_vertices` attractor fixed points up front to build it.
-enum SafetyMode {
+enum SafetyMode<B: LddBackend> {
     /// Fold `incomplete` directly into every attractor/control-predecessor call.
     Safe,
     /// Restrict the whole search up front to [`SymbolicParityGame::safe_vertices`].
-    Restricted([LDDFunction; 2]),
+    Restricted([B::Ldd; 2]),
 }
 
-impl SafetyMode {
+impl<B: LddBackend> SafetyMode<B> {
     /// Resolves the mode: `Restricted` (computing both players' `safe_vertices` against `total`)
     /// when `restrict_to_safe_vertices`, else `Safe`.
     fn resolve(
         restrict_to_safe_vertices: bool,
-        game: &SymbolicParityGame,
-        total: &LDDFunction,
-        incomplete: &LDDFunction,
+        game: &SymbolicParityGame<B>,
+        total: &B::Ldd,
+        incomplete: &B::Ldd,
         attractor_progress: &AttractorProgress,
     ) -> Result<Self, MercError> {
         if restrict_to_safe_vertices {
@@ -58,13 +57,13 @@ impl SafetyMode {
 /// Extends `partial_solution` rather than replacing it, and returns early once
 /// `epg.initial_vertex` is resolved; sound but not necessarily complete, so a real subset of
 /// `epg.game.vertices()` going unresolved is expected, not a bug.
-pub fn partial_solve(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    partial_solution: SymbolicSolution,
+pub fn partial_solve<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     recursion_progress: &RecursionProgress,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     let SymbolicSolution {
         mut winning,
         mut strategy,
@@ -75,19 +74,20 @@ pub fn partial_solve(
         ControlFlow::Continue(total) => total,
     };
     let game = &epg.game;
+    let m = game.manager();
 
     let safe_even = game.safe_vertices(Player::Even, &total, incomplete, attractor_progress)?;
     let mut solution0 = zielonka(game, &safe_even, recursion_progress, attractor_progress)?;
-    solution0.winning[0] = solution0.winning[0].union(&winning[0])?;
+    solution0.winning[0] = m.union(&solution0.winning[0], &winning[0])?;
     if game.compute_strategy() {
-        let updated = solution0.strategy[0]
-            .as_ref()
-            .expect("compute_strategy is set")
-            .union(strategy[0].as_ref().expect("compute_strategy is set"))?;
+        let updated = m.union(
+            solution0.strategy[0].as_ref().expect("compute_strategy is set"),
+            strategy[0].as_ref().expect("compute_strategy is set"),
+        )?;
         solution0.strategy[0] = Some(updated);
     }
 
-    if includes(&solution0.winning[0], &epg.initial_vertex)? {
+    if includes(m, &solution0.winning[0], &epg.initial_vertex)? {
         solution0.winning[1] = winning[1].clone();
         if game.compute_strategy() {
             solution0.strategy[1] = strategy[1].clone();
@@ -97,12 +97,12 @@ pub fn partial_solve(
 
     let safe_odd = game.safe_vertices(Player::Odd, &total, incomplete, attractor_progress)?;
     let mut solution1 = zielonka(game, &safe_odd, recursion_progress, attractor_progress)?;
-    solution1.winning[1] = solution1.winning[1].union(&winning[1])?;
+    solution1.winning[1] = m.union(&solution1.winning[1], &winning[1])?;
     if game.compute_strategy() {
-        let updated = solution1.strategy[1]
-            .as_ref()
-            .expect("compute_strategy is set")
-            .union(strategy[1].as_ref().expect("compute_strategy is set"))?;
+        let updated = m.union(
+            solution1.strategy[1].as_ref().expect("compute_strategy is set"),
+            strategy[1].as_ref().expect("compute_strategy is set"),
+        )?;
         solution1.strategy[1] = Some(updated);
     }
 
@@ -121,12 +121,12 @@ pub fn partial_solve(
 /// Folds `incomplete` directly into every attractor call — see
 /// [`detect_solitair_cycles_within_safe_vertices`] for the variant that instead restricts the
 /// whole search up front to the safe vertices of each player.
-pub fn detect_solitair_cycles(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    partial_solution: SymbolicSolution,
+pub fn detect_solitair_cycles<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     detect_solitair_cycles_impl(epg, incomplete, false, partial_solution, attractor_progress)
 }
 
@@ -135,22 +135,22 @@ pub fn detect_solitair_cycles(
 /// attractor call. This finds the same dominion, at a higher up-front cost (two extra full
 /// `safe_vertices` attractor fixed points), rather than a different (cheaper or more
 /// conservative) one.
-pub fn detect_solitair_cycles_within_safe_vertices(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    partial_solution: SymbolicSolution,
+pub fn detect_solitair_cycles_within_safe_vertices<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     detect_solitair_cycles_impl(epg, incomplete, true, partial_solution, attractor_progress)
 }
 
-fn detect_solitair_cycles_impl(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
+fn detect_solitair_cycles_impl<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
     restrict_to_safe_vertices: bool,
-    partial_solution: SymbolicSolution,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     let SymbolicSolution {
         mut winning,
         mut strategy,
@@ -161,6 +161,7 @@ fn detect_solitair_cycles_impl(
         ControlFlow::Continue(total) => total,
     };
     let game = &epg.game;
+    let m = game.manager();
 
     let vplayer = game.players(&total)?;
     let parity = game.parity(&total)?;
@@ -170,9 +171,9 @@ fn detect_solitair_cycles_impl(
         let i = alpha.to_index();
 
         let mut u = empty_set(game)?;
-        let mut u_next = parity[i].intsec(&vplayer[i])?;
+        let mut u_next = m.intersection(&parity[i], &vplayer[i])?;
         if let SafetyMode::Restricted(safe) = &mode {
-            u_next = u_next.intsec(&safe[i])?;
+            u_next = m.intersection(&u_next, &safe[i])?;
         }
 
         while u != u_next {
@@ -205,12 +206,12 @@ fn detect_solitair_cycles_impl(
 /// Folds `incomplete` directly into every attractor/control-predecessor call — see
 /// [`detect_forced_cycles_within_safe_vertices`] for the variant that instead restricts the whole
 /// search up front to the safe vertices of each player.
-pub fn detect_forced_cycles(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    partial_solution: SymbolicSolution,
+pub fn detect_forced_cycles<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     detect_forced_cycles_impl(epg, incomplete, false, partial_solution, attractor_progress)
 }
 
@@ -218,22 +219,22 @@ pub fn detect_forced_cycles(
 /// [`SymbolicParityGame::safe_vertices`] instead of folding `incomplete` directly into every
 /// attractor/control-predecessor call. This finds the same dominion, at a higher up-front cost,
 /// rather than a different (cheaper or more conservative) one.
-pub fn detect_forced_cycles_within_safe_vertices(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    partial_solution: SymbolicSolution,
+pub fn detect_forced_cycles_within_safe_vertices<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     detect_forced_cycles_impl(epg, incomplete, true, partial_solution, attractor_progress)
 }
 
-fn detect_forced_cycles_impl(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
+fn detect_forced_cycles_impl<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
     restrict_to_safe_vertices: bool,
-    partial_solution: SymbolicSolution,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<SymbolicSolution, MercError> {
+) -> Result<SymbolicSolution<B>, MercError> {
     let SymbolicSolution {
         mut winning,
         mut strategy,
@@ -244,6 +245,7 @@ fn detect_forced_cycles_impl(
         ControlFlow::Continue(total) => total,
     };
     let game = &epg.game;
+    let m = game.manager();
 
     let vplayer = game.players(&total)?;
     let parity = game.parity(&total)?;
@@ -255,18 +257,20 @@ fn detect_forced_cycles_impl(
         let mut u = empty_set(game)?;
         let mut u_next = parity[i].clone();
         if let SafetyMode::Restricted(safe) = &mode {
-            u_next = u_next.intsec(&safe[i])?;
+            u_next = m.intersection(&u_next, &safe[i])?;
         }
 
         while u != u_next {
             u = u_next.clone();
             u_next = match &mode {
-                SafetyMode::Safe => {
-                    u.intsec(&game.control_predecessors_within(alpha, &u, &total, &vplayer, Some(incomplete))?)?
-                }
-                SafetyMode::Restricted(safe) => {
-                    u.intsec(&game.control_predecessors_within(alpha, &u, &safe[i], &vplayer, None)?)?
-                }
+                SafetyMode::Safe => m.intersection(
+                    &u,
+                    &game.control_predecessors_within(alpha, &u, &total, &vplayer, Some(incomplete))?,
+                )?,
+                SafetyMode::Restricted(safe) => m.intersection(
+                    &u,
+                    &game.control_predecessors_within(alpha, &u, &safe[i], &vplayer, None)?,
+                )?,
             };
         }
 
@@ -294,24 +298,25 @@ fn detect_forced_cycles_impl(
 /// which differ only in how they compute `u`, not in what happens once they
 /// have it.
 #[allow(clippy::too_many_arguments)]
-fn accept_cycle(
-    game: &SymbolicParityGame,
+fn accept_cycle<B: LddBackend>(
+    game: &SymbolicParityGame<B>,
     alpha: Player,
-    u: &LDDFunction,
-    total: &LDDFunction,
-    vplayer: &[LDDFunction; 2],
-    mode: &SafetyMode,
-    incomplete: &LDDFunction,
-    winning: &mut [LDDFunction; 2],
-    strategy: &mut [Option<LDDFunction>; 2],
+    u: &B::Ldd,
+    total: &B::Ldd,
+    vplayer: &[B::Ldd; 2],
+    mode: &SafetyMode<B>,
+    incomplete: &B::Ldd,
+    winning: &mut [B::Ldd; 2],
+    strategy: &mut [Option<B::Ldd>; 2],
     attractor_progress: &AttractorProgress,
 ) -> Result<(), MercError> {
     let i = alpha.to_index();
+    let m = game.manager();
 
     if game.compute_strategy() {
         let extra = merge(game.manager(), u, u)?;
         let existing = strategy[i].take().expect("compute_strategy is set");
-        strategy[i] = Some(existing.union(&extra)?);
+        strategy[i] = Some(m.union(&existing, &extra)?);
     }
 
     let (attracted, attr_strategy) = match mode {
@@ -319,10 +324,10 @@ fn accept_cycle(
         SafetyMode::Restricted(safe) => game.attractor(alpha, u, &safe[i], vplayer, None, None, attractor_progress)?,
     };
 
-    winning[i] = winning[i].union(&attracted)?;
+    winning[i] = m.union(&winning[i], &attracted)?;
     if game.compute_strategy() {
         let existing = strategy[i].take().expect("compute_strategy is set");
-        strategy[i] = Some(existing.union(&attr_strategy.expect("compute_strategy is set"))?);
+        strategy[i] = Some(m.union(&existing, &attr_strategy.expect("compute_strategy is set"))?);
     }
 
     Ok(())
@@ -335,36 +340,36 @@ fn accept_cycle(
 /// This operation does not yield a strategy; it only updates the winning sets.
 ///
 /// `w0`/`w1` seed the winning sets.
-pub fn detect_fatal_attractors(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    w0: &LDDFunction,
-    w1: &LDDFunction,
+pub fn detect_fatal_attractors<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    w0: &B::Ldd,
+    w1: &B::Ldd,
     attractor_progress: &AttractorProgress,
-) -> Result<[LDDFunction; 2], MercError> {
+) -> Result<[B::Ldd; 2], MercError> {
     detect_fatal_attractors_impl(epg, incomplete, false, w0, w1, attractor_progress)
 }
 
 /// Like [`detect_fatal_attractors`], but restricted to safe vertices.
-pub fn detect_fatal_attractors_within_safe_vertices(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
-    w0: &LDDFunction,
-    w1: &LDDFunction,
+pub fn detect_fatal_attractors_within_safe_vertices<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
+    w0: &B::Ldd,
+    w1: &B::Ldd,
     attractor_progress: &AttractorProgress,
-) -> Result<[LDDFunction; 2], MercError> {
+) -> Result<[B::Ldd; 2], MercError> {
     detect_fatal_attractors_impl(epg, incomplete, true, w0, w1, attractor_progress)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn detect_fatal_attractors_impl(
-    epg: &ExtendedParityGame,
-    incomplete: &LDDFunction,
+fn detect_fatal_attractors_impl<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: &B::Ldd,
     restrict_to_safe_vertices: bool,
-    w0: &LDDFunction,
-    w1: &LDDFunction,
+    w0: &B::Ldd,
+    w1: &B::Ldd,
     attractor_progress: &AttractorProgress,
-) -> Result<[LDDFunction; 2], MercError> {
+) -> Result<[B::Ldd; 2], MercError> {
     let mut winning = [w0.clone(), w1.clone()];
     let mut strategy = empty_strategy_pair(&epg.game)?;
 
@@ -373,6 +378,7 @@ fn detect_fatal_attractors_impl(
         ControlFlow::Continue(total) => total,
     };
     let game = &epg.game;
+    let m = game.manager();
 
     let vplayer = game.players(&total)?;
     let mode = SafetyMode::resolve(restrict_to_safe_vertices, game, &total, incomplete, attractor_progress)?;
@@ -388,10 +394,10 @@ fn detect_fatal_attractors_impl(
 
         // Restricting the seed to `search_space` up front saves a wasted
         // `monotone_attractor` fixpoint.
-        let mut x = block.intsec(search_space)?;
+        let mut x = m.intersection(block, search_space)?;
         let mut y = empty_set(game)?;
 
-        while !x.is_empty() && x != y {
+        while !m.is_empty(&x) && x != y {
             y = x.clone();
             let z = game.monotone_attractor(
                 &x,
@@ -403,7 +409,7 @@ fn detect_fatal_attractors_impl(
                 None,
             )?;
 
-            if includes(&z, &x)? {
+            if includes(m, &z, &x)? {
                 let (attracted, _) = match &mode {
                     SafetyMode::Safe => {
                         game.attractor(alpha, &z, &total, &vplayer, Some(incomplete), None, attractor_progress)?
@@ -412,10 +418,10 @@ fn detect_fatal_attractors_impl(
                         game.attractor(alpha, &z, search_space, &vplayer, None, None, attractor_progress)?
                     }
                 };
-                winning[i] = winning[i].union(&attracted)?;
+                winning[i] = m.union(&winning[i], &attracted)?;
                 break;
             }
-            x = x.intsec(&z)?;
+            x = m.intersection(&x, &z)?;
         }
     }
 

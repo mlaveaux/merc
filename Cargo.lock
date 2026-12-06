@@ -1777,6 +1777,7 @@ dependencies = [
  "merc_macros",
  "merc_reduction",
  "merc_refinement",
+ "merc_sylvan",
  "merc_symbolic",
  "merc_syntax",
  "merc_utilities",

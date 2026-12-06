@@ -1,12 +1,10 @@
 use log::debug;
 use mcrl2::DataRewriter;
 use mcrl2::SrfPbes;
-use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
 
 use merc_symbolic::ExplorationStrategy;
 use merc_symbolic::LddBackend;
+use merc_symbolic::OxiddBackend;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLps;
@@ -21,19 +19,19 @@ use merc_vpg::SymbolicParityGame;
 use crate::explore_srf::PbesSrfLps;
 
 /// A PBES explored symbolically into the ingredients of a parity game.
-pub struct SymbolicPbes {
+pub struct SymbolicPbes<B: LddBackend = OxiddBackend> {
     /// The reachable states (BES equations).
-    pub vertices: LDDFunction,
+    pub vertices: B::Ldd,
 
     /// The encoded initial state.
-    pub initial_vertex: LDDFunction,
+    pub initial_vertex: B::Ldd,
 
     /// Reachable states without an enabled summand.
-    pub sinks: LDDFunction,
+    pub sinks: B::Ldd,
 
     /// The symbolic parity game built from `vertices`, `initial_vertex`'s owner/priority partition
     /// and the transition groups learned during exploration.
-    pub game: SymbolicParityGame,
+    pub game: SymbolicParityGame<B>,
 }
 
 /// Explores a PBES in SRF normal form into a symbolic parity game, using LDD-based reachability.
@@ -57,8 +55,8 @@ pub struct SymbolicPbes {
 /// value → equation-index mapping is only valid for that one `SymbolicLps` and must not be
 /// recombined with states obtained from a different one.
 #[allow(clippy::too_many_arguments)]
-pub fn explore_pbes_symbolic_game(
-    storage: &LDDManagerRef,
+pub fn explore_pbes_symbolic_game<B: LddBackend>(
+    storage: &B,
     srf_pbes: SrfPbes,
     rewriter: DataRewriter,
     encoding: &SymbolicLpsOptions,
@@ -66,7 +64,7 @@ pub fn explore_pbes_symbolic_game(
     cached: bool,
     compute_strategy: bool,
     timing: &Timing,
-) -> Result<SymbolicPbes, MercError> {
+) -> Result<SymbolicPbes<B>, MercError> {
     debug_assert!(
         srf_pbes.is_unified(),
         "explore_pbes_symbolic requires a PBES whose equations share one parameter vector; \
@@ -96,12 +94,12 @@ pub fn explore_pbes_symbolic_game(
         .expect("detect_deadlocks was requested, so deadlocks must be Some");
 
     let info = symbolic.lps().inner().equation_info();
-    let blocks: Vec<(Value, Player, Priority)> = symbolic
+    let blocks: Vec<(u32, Player, Priority)> = symbolic
         .interning()
         .values(level)
         .into_iter()
         .enumerate()
-        .map(|(value, equation)| (value as Value, info[equation].player, info[equation].priority))
+        .map(|(value, equation)| (value as u32, info[equation].player, info[equation].priority))
         .collect();
 
     let game = SymbolicParityGame::from_block_index(
@@ -124,8 +122,8 @@ pub fn explore_pbes_symbolic_game(
 /// Explores a PBES in SRF normal form using symbolic LDD-based reachability, returning only the
 /// reachable states.
 ///
-/// Unlike [`explore_pbes_symbolic_game`] this builds no game, so it works with any decision diagram library, see
-/// [`LddBackend`], and it does not compute the sinks. The arguments are as for [`explore_pbes_symbolic_game`].
+/// Unlike [`explore_pbes_symbolic_game`] this builds no game and does not compute the sinks. The arguments are as
+/// for [`explore_pbes_symbolic_game`].
 pub fn explore_pbes_symbolic<B: LddBackend>(
     storage: &B,
     srf_pbes: SrfPbes,
