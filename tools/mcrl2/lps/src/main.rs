@@ -309,15 +309,25 @@ fn explore_sylvan(
     timing: &Timing,
 ) -> Result<bool, MercError> {
     let backend = cli.oxidd.init_sylvan_backend();
-    let result = explore_with_backend(&backend, args, lps, rewriter, encoding, options, timing);
+    let _stop = StopSylvan(backend);
+    explore_with_backend(&backend, args, lps, rewriter, encoding, options, timing)
+}
 
-    // The Lace workers must exit before the process does: the jitty rewriter creates function-local
-    // static terms of mCRL2 on them, which mCRL2 only hands over to the main thread when the worker
-    // thread exits, and their destructors at process exit run on the main thread.
-    //
-    // SAFETY: `explore_with_backend` drops every set before it returns, and nothing uses Sylvan afterwards.
-    unsafe { backend.sylvan().stop() };
-    result
+/// Stops Sylvan when it is dropped, also when the exploration panics and unwinds.
+///
+/// The Lace workers must exit before the process does: the jitty rewriter creates function-local static terms of
+/// mCRL2 on them, which mCRL2 only hands over to the main thread when the worker thread exits, and their destructors
+/// at process exit run on the main thread. Without the handover those destructors abort the process.
+#[cfg(feature = "sylvan")]
+struct StopSylvan(merc_symbolic::SylvanBackend);
+
+#[cfg(feature = "sylvan")]
+impl Drop for StopSylvan {
+    fn drop(&mut self) {
+        // SAFETY: The guard is created before any set and dropped after `explore_with_backend` returned or unwound,
+        // which drops every set, and nothing uses Sylvan afterwards.
+        unsafe { self.0.sylvan().stop() };
+    }
 }
 
 #[cfg(not(feature = "sylvan"))]
