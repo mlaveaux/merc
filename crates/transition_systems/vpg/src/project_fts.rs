@@ -39,10 +39,7 @@ pub fn project_feature_transition_system_iter<'a, L: TransitionLabel>(
     CubeIterAll::new(fd.configuration().manager_ref(), fd.configuration()).map(move |cube| {
         let cube = cube?;
 
-        let bdd = match bits_to_bdd(&fd.configuration().manager_ref(), &variables, &cube) {
-            Ok(bdd) => bdd,
-            Err(e) => return Err(MercError::from(e)),
-        };
+        let bdd = bits_to_bdd(&fd.configuration().manager_ref(), &variables, &cube)?;
 
         let lts = timing.measure("project", || -> Result<_, MercError> {
             project_feature_transition_system(fts, &bdd)

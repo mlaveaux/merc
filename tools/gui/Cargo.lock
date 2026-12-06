@@ -7204,3 +7204,7 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
+
+[[patch.unused]]
+name = "sylvan-sys"
+version = "2.0.0"
