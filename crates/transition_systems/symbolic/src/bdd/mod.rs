@@ -1,3 +1,4 @@
+mod backend;
 mod convert_bdd;
 mod cube_iter;
 mod format;
@@ -9,6 +10,7 @@ mod sigref;
 mod symbolic_lts_bdd;
 mod symbolic_quotient;
 
+pub use backend::*;
 pub use convert_bdd::*;
 pub use cube_iter::*;
 pub use format::*;

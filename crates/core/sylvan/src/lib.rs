@@ -1,15 +1,15 @@
-//! A safe interface around the LDD operations of Sylvan, see the README.
+//! A safe interface around the LDD and BDD operations of Sylvan, see the README.
 //!
 //! This is the only crate in the workspace that talks to `sylvan-sys` and it contains the `unsafe`
 //! code that is required for that. The invariants are:
 //!
 //! - Sylvan and Lace run while a [`Sylvan`] handle exists. They are stopped when the last handle is
-//!   dropped, but only when no [`Ldd`] is alive, which the reference table tells us
-//!   (`lddmc_count_refs`); otherwise they keep running, so every [`Ldd`] stays valid. A later
+//!   dropped, but only when no [`Ldd`] or [`Bdd`] is alive, which the reference tables tell us
+//!   (`lddmc_count_refs` and `mtbdd_count_refs`); otherwise they keep running, so every [`Ldd`] stays valid. A later
 //!   [`Sylvan::initialise`] starts them again. While they run, a second configuration is ignored.
 //! - Every Sylvan operation is called through [`run`], which executes it on a Lace worker. Threads
 //!   submit one at a time, because Lace crashes when several external threads submit concurrently.
-//! - An [`Ldd`] holds a reference in Sylvan's reference table (`lddmc_ref`), taken inside the same
+//! - An [`Ldd`] or [`Bdd`] holds a reference in Sylvan's reference table (`lddmc_ref`, `mtbdd_ref`), taken inside the same
 //!   Lace task that computed it. Garbage collection only starts at a safe point inside a Sylvan
 //!   operation, so the freshly computed node cannot be collected before it is referenced.
 
@@ -24,6 +24,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use sylvan_sys as ffi;
+
+mod bdd;
+
+pub use bdd::Bdd;
+pub use bdd::Var;
 
 /// The value type of a single position of an LDD vector.
 pub type Value = u32;
@@ -108,7 +113,7 @@ fn stop_if_unused() {
     let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
     // SAFETY: Reading the reference table is allowed from any thread.
-    let references = unsafe { ffi::lddmc_count_refs() };
+    let references = unsafe { ffi::lddmc_count_refs() + ffi::mtbdd_count_refs() };
     if references > 0 {
         // Without operations, an existing `Ldd` is the only way to obtain another one.
         log::warn!("{references} Sylvan set(s) outlive the last Sylvan handle, so Sylvan keeps running");
@@ -159,6 +164,7 @@ impl Sylvan {
                 ffi::sylvan_set_limits(config.memory_cap, config.table_ratio, config.initial_ratio);
                 ffi::sylvan_init_package();
                 ffi::sylvan_init_ldd();
+                ffi::sylvan_init_mtbdd();
             }
             RUNNING.store(true, Ordering::Release);
             state.config = Some(config.clone());

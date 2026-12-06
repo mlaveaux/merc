@@ -45,9 +45,13 @@ pub use args::MaxIterationsArgs;
 pub use args::OxiddArgs;
 #[cfg(feature = "clap")]
 pub use args::ReorderArgs;
+pub use bdd::BddBackend;
+pub use bdd::BddOf;
+pub use bdd::BddOps;
 pub use bdd::CubeIterAll;
 pub use bdd::FormatConfig;
 pub use bdd::FormatConfigSet;
+pub use bdd::OxiddBddBackend;
 pub use bdd::SymbolicLtsBdd;
 pub use bdd::bits_to_bdd;
 pub use bdd::convert_symbolic_lts_bdd;

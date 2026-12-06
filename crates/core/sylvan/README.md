@@ -1,6 +1,6 @@
 # Overview
 
-A safe interface around the list decision diagram (LDD, or MDD) operations of
+A safe interface around the list decision diagram (LDD, or MDD) and binary decision diagram (BDD) operations of
 [Sylvan](https://github.com/trolando/sylvan), based on the `sylvan-sys` bindings.
 
 Sylvan has process-global state: one table of nodes, one pool of Lace worker threads. This is

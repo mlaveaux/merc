@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
 use merc_sylvan::Ldd;
@@ -18,9 +20,15 @@ use super::Value;
 ///
 /// Sylvan keeps one global node table, so every [`SylvanBackend`] in a process shares the sets. Sylvan
 /// stops, and joins its worker threads, when the last backend is dropped and no set is alive anymore.
+///
+/// It is also a [`BddBackend`](crate::BddBackend), whose BDDs live in the same Sylvan instance. Sylvan has no
+/// variable objects, so every backend (and its clones) numbers the BDD variables it adds on its own.
 #[derive(Clone, Debug)]
 pub struct SylvanBackend {
-    sylvan: Sylvan,
+    pub(crate) sylvan: Sylvan,
+
+    /// The number of BDD variables that were added.
+    pub(crate) bdd_vars: Arc<AtomicU32>,
 }
 
 impl SylvanBackend {
@@ -29,6 +37,7 @@ impl SylvanBackend {
     pub fn new(config: &SylvanConfig) -> Self {
         Self {
             sylvan: Sylvan::initialise(config),
+            bdd_vars: Arc::new(AtomicU32::new(0)),
         }
     }
 }
