@@ -11,7 +11,7 @@ Which verifier applies:
 
 - **miri** — any `unsafe` code (undefined behaviour, aliasing, leaks).
 - **loom** — concurrency permutations; find the loom-gated tests with `grep -rl loom crates --include=*.rs`.
-- **sanitizers** — ASan for memory errors, TSan for data races, on the real (non-interpreted) build.
+- **sanitizers** — ASan for memory errors, TSan for data races, on the real (non-interpreted) build, and UBSan for undefined behaviour in the C and C++ code (Sylvan, mCRL2), which miri cannot call into.
 - **kani** — proof harnesses; find them with `grep -rl kani::proof crates --include=*.rs`.
 
 ## Instructions
@@ -45,7 +45,13 @@ cargo +nightly xtask address-sanitizer test --no-fail-fast   # ASan; also run in
 cargo +nightly xtask thread-sanitizer test --no-fail-fast    # TSan
 ```
 
-Everything after `address-sanitizer`/`thread-sanitizer` is passed through to cargo, so `-p <crate>` works.
+```bash
+cargo xtask undefined-sanitizer test --no-fail-fast            # UBSan; C and C++ only, needs clang and its runtime (libclang-rt-dev), not nightly
+```
+
+Everything after `address-sanitizer`/`thread-sanitizer`/`undefined-sanitizer` is passed through to cargo, so `-p <crate>` works. The xtask compiles the C and C++ code with clang unless `CC`/`CXX` are set, to match rustc's LLVM sanitizer runtimes.
+
+The Sylvan backends are behind optional features, so a change to `merc_sylvan` or to code that uses it needs them to be tested at all: add `--features merc_symbolic/sylvan,merc_vpg/sylvan,merc-sym/sylvan` in the root workspace and `--features merc-lps/sylvan,merc-pbes/sylvan` in `tools/mcrl2`, as the ASan and UBSan workflows do.
 
 ### Kani
 

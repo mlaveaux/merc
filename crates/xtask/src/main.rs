@@ -43,6 +43,11 @@ enum Commands {
         #[clap(trailing_var_arg = true)]
         args: Vec<String>,
     },
+    /// Runs the given cargo command with UndefinedBehaviorSanitizer enabled for the C and C++ code.
+    UndefinedSanitizer {
+        #[clap(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
     /// Runs the given `cargo miri` command with the Miri flags that CI uses.
     Miri {
         #[clap(trailing_var_arg = true)]
@@ -97,6 +102,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         Commands::Coverage { args } => coverage::coverage(args)?,
         Commands::AddressSanitizer { args } => sanitizer::address_sanitizer(args)?,
         Commands::ThreadSanitizer { args } => sanitizer::thread_sanitizer(args)?,
+        Commands::UndefinedSanitizer { args } => sanitizer::undefined_sanitizer(args)?,
         Commands::Miri { args } => miri::miri(args)?,
         Commands::Loom { args } => loom::loom(args)?,
         Commands::DiscoverTests => discover_tests::discover_tests()?,

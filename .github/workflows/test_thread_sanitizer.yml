@@ -22,12 +22,12 @@ jobs:
       uses: actions/cache@v6
       with:
         path: /var/cache/apt/archives/*.deb
-        key: apt-${{ runner.os }}-llvm-fontconfig-freetype-v1
+        key: apt-${{ runner.os }}-llvm-clang-fontconfig-freetype-v1
 
     - name: Install Ubuntu Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y llvm libfontconfig1-dev libfreetype6-dev
+        sudo apt-get install -y llvm clang libfontconfig1-dev libfreetype6-dev
 
     - name: Setup sccache
       uses: mozilla-actions/sccache-action@v0.0.11

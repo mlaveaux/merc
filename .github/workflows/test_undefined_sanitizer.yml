@@ -1,0 +1,58 @@
+name: Test Undefined Behavior Sanitizer
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    
+env:
+  CARGO_TERM_COLOR: always
+  SCCACHE_GHA_ENABLED: on
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:    
+    - name: Cache APT packages
+      uses: actions/cache@v6
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: apt-${{ runner.os }}-llvm-clang-rt-fontconfig-freetype-v1
+
+    - name: Install Ubuntu Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y llvm clang libclang-rt-dev libfontconfig1-dev libfreetype6-dev
+
+    - name: Setup sccache
+      uses: mozilla-actions/sccache-action@v0.0.11
+      
+    # Unlike the other sanitizers this one only instruments the C and C++ code, so it needs no nightly toolchain.
+    - name: Install stable rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Checkout the repository
+      uses: actions/checkout@v7
+      with:
+        submodules: true
+
+    # The Sylvan backends are optional, so enable them to also run their tests under the sanitizer.
+    - name: Run tests
+      run: cargo xtask undefined-sanitizer test --no-fail-fast --features merc_symbolic/sylvan,merc_vpg/sylvan,merc-sym/sylvan
+      env:
+        RUST_BACKTRACE: full
+        RUST_LOG: debug
+        RUSTC_WRAPPER: sccache
+        
+    - name: Run tools/mcrl2 tests
+      run: cargo xtask undefined-sanitizer test --no-fail-fast --features merc-lps/sylvan,merc-pbes/sylvan
+      working-directory: tools/mcrl2
+      env:
+        RUST_BACKTRACE: full
+        RUST_LOG: debug
+        RUSTC_WRAPPER: sccache

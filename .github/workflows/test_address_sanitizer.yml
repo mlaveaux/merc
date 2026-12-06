@@ -22,12 +22,12 @@ jobs:
       uses: actions/cache@v6
       with:
         path: /var/cache/apt/archives/*.deb
-        key: apt-${{ runner.os }}-llvm-fontconfig-freetype-v1
+        key: apt-${{ runner.os }}-llvm-clang-fontconfig-freetype-v1
 
     - name: Install Ubuntu Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y llvm libfontconfig1-dev libfreetype6-dev
+        sudo apt-get install -y llvm clang libfontconfig1-dev libfreetype6-dev
 
     - name: Setup sccache
       uses: mozilla-actions/sccache-action@v0.0.11
@@ -45,15 +45,16 @@ jobs:
       with:
         submodules: true
 
+    # The Sylvan backends are optional, so enable them to also run their tests under the sanitizer.
     - name: Run tests
-      run: cargo +nightly xtask address-sanitizer test --no-fail-fast
+      run: cargo +nightly xtask address-sanitizer test --no-fail-fast --features merc_symbolic/sylvan,merc_vpg/sylvan,merc-sym/sylvan
       env:
         RUST_BACKTRACE: full
         RUST_LOG: debug
         RUSTC_WRAPPER: sccache
         
     - name: Run tools/mcrl2 tests
-      run: cargo +nightly xtask address-sanitizer test --no-fail-fast
+      run: cargo +nightly xtask address-sanitizer test --no-fail-fast --features merc-lps/sylvan,merc-pbes/sylvan
       working-directory: tools/mcrl2
       env:
         RUST_BACKTRACE: full
