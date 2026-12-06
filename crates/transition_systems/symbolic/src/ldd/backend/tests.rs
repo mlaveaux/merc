@@ -230,6 +230,11 @@ fn check_all<B: LddBackend>(backend: &B, iterations: usize) {
         check_set_operations(backend, rng);
         check_relations(backend, rng);
         check_reachability(backend, rng);
+
+        // The backend may count the nodes itself, which must agree with the traversal of the operations inside
+        // `with_ops`, the default for OxiDD.
+        let set = build(backend, &random_model(rng, LENGTH));
+        assert_eq!(backend.node_count(&set), backend.with_ops(|ops| ops.node_count(&set)));
     });
 }
 
@@ -238,6 +243,9 @@ fn check_example<B: LddBackend>(backend: &B) {
     let a = backend.singleton(&[0, 1]).unwrap();
     let b = backend.singleton(&[0, 2]).unwrap();
     let both = backend.union(&a, &b).unwrap();
+
+    // Two inner nodes, and both terminals: the empty vector below the last node and the empty set to their right.
+    assert_eq!(backend.node_count(&a), 4);
     assert_eq!(backend.vectors(&both), vec![vec![0, 1], vec![0, 2]]);
     assert_eq!(backend.len(&both), 2.0);
     assert!(backend.is_empty(&backend.difference(&a, &a).unwrap()));

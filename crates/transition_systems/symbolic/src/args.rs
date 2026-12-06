@@ -22,8 +22,10 @@ mod cli {
 
     use merc_utilities::MercError;
 
+    use crate::BddBackend;
     use crate::ExplorationStrategy;
     use crate::KaHyParArgs;
+    use crate::LddBackend;
     use crate::Order;
     use crate::VariableOrder;
     use crate::parse_order;
@@ -36,6 +38,18 @@ mod cli {
         Oxidd,
         /// Sylvan, which needs a build with the `sylvan` feature.
         Sylvan,
+    }
+
+    /// Code that runs on the backends of `--backend`, see [`OxiddArgs::with_backend`]. A trait, since a closure cannot
+    /// be generic over the backend types.
+    pub trait WithBackend {
+        /// The result of [`WithBackend::run`].
+        type Output;
+
+        /// Runs with the LDD backend `ldd`; `new_bdd` returns a BDD backend without variables, created on demand
+        /// since a BDD manager of OxiDD allocates its tables up front.
+        fn run<L: LddBackend, B: BddBackend>(self, ldd: &L, new_bdd: &dyn Fn() -> B)
+        -> Result<Self::Output, MercError>;
     }
 
     /// The default memory limit of a decision diagram manager, in gigabytes.
@@ -76,6 +90,32 @@ mod cli {
         /// The decision diagram library given by `--backend`.
         pub fn backend(&self) -> BackendKind {
             self.backend
+        }
+
+        /// Runs `code` with the backends of `--backend`, initialised from these arguments.
+        ///
+        /// With Sylvan the LDD and BDD backends are handles to the one Sylvan instance of the process, which stops
+        /// when the last handle is dropped at the end of this call, also when `code` panics.
+        pub fn with_backend<C: WithBackend>(&self, code: C) -> Result<C::Output, MercError> {
+            match self.backend {
+                BackendKind::Oxidd => {
+                    let ldd = self.init_ldd_manager();
+                    code.run(&ldd, &|| self.init_bdd_manager())
+                }
+                #[cfg(feature = "sylvan")]
+                BackendKind::Sylvan => {
+                    let backend = self.init_sylvan_backend();
+                    code.run(&backend, &|| self.init_sylvan_backend())
+                }
+                #[cfg(not(feature = "sylvan"))]
+                BackendKind::Sylvan => {
+                    let _ = code;
+                    Err(
+                        "This build does not include Sylvan, rebuild with `--features sylvan` to use --backend sylvan"
+                            .into(),
+                    )
+                }
+            }
         }
 
         /// Starts Sylvan with the number of workers of `--threads` and the memory limit of `--memory`.

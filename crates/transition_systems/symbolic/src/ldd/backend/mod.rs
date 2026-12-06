@@ -164,6 +164,23 @@ pub trait LddOps: Sync {
     /// Returns the number of vectors in `set`, as an approximation for large sets.
     fn len(&self, set: &Self::Ldd) -> f64;
 
+    /// Returns the number of nodes of the diagram of `set`: its inner nodes and the terminals that it reaches, each
+    /// shared node counted once.
+    fn node_count(&self, set: &Self::Ldd) -> usize {
+        let mut visited = std::collections::HashSet::new();
+        let mut stack = vec![set.clone()];
+        while let Some(current) = stack.pop() {
+            if let Some((_, down, right)) = self.node(&current)
+                && !visited.contains(&current)
+            {
+                stack.push(down);
+                stack.push(right);
+            }
+            visited.insert(current);
+        }
+        visited.len()
+    }
+
     /// Returns `(value, down, right)` of the root node of `set`, or `None` for the empty set and the empty
     /// vector.
     ///

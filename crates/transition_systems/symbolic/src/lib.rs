@@ -45,6 +45,8 @@ pub use args::MaxIterationsArgs;
 pub use args::OxiddArgs;
 #[cfg(feature = "clap")]
 pub use args::ReorderArgs;
+#[cfg(feature = "clap")]
+pub use args::WithBackend;
 pub use bdd::BddBackend;
 pub use bdd::BddOf;
 pub use bdd::BddOps;

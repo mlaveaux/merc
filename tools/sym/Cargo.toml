@@ -8,6 +8,8 @@ rust-version.workspace = true
 [features]
 # Enable additional metrics.
 metrics = ["merc_symbolic/metrics"]
+# Allow `--backend sylvan`.
+sylvan = ["merc_symbolic/sylvan"]
 
 [dependencies]
 merc_io.workspace = true
@@ -22,7 +24,6 @@ duct.workspace = true
 env_logger.workspace = true
 itertools.workspace = true
 log.workspace = true
-oxidd.workspace = true
 rustc-hash.workspace = true
 which.workspace = true
 

@@ -102,7 +102,9 @@ pub fn refine_bisimulation<L: TransitionLabel, B: BddBackend>(
         .zip(lts.next_state_variables().iter().zip(q_prime_variables.iter()))
         .flat_map(|((s, q), (s_prime, q_prime))| [*s, *q, *s_prime, *q_prime])
         .collect();
-    m.set_var_order(&order)?;
+    // The only error is a backend that cannot change the order.
+    m.set_var_order(&order)
+        .map_err(|_| "refine_bisimulation needs a BDD backend that can change the variable order, such as OxiDD")?;
 
     let p_bdd = compute_vars_bdd(manager_ref, lts.state_variables())?.1;
     let p_prime_bdd = compute_vars_bdd(manager_ref, lts.next_state_variables())?.1;

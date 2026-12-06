@@ -6,6 +6,7 @@ use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::Value;
 
 use merc_symbolic::ExplorationStrategy;
+use merc_symbolic::LddBackend;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLps;
@@ -123,16 +124,30 @@ pub fn explore_pbes_symbolic_game(
 /// Explores a PBES in SRF normal form using symbolic LDD-based reachability, returning only the
 /// reachable states.
 ///
-/// A thin wrapper around [`explore_pbes_symbolic_game`] for callers that only need the state count
-/// (`--explore-symbolic`), not the game.
-pub fn explore_pbes_symbolic(
-    storage: &LDDManagerRef,
+/// Unlike [`explore_pbes_symbolic_game`] this builds no game, so it works with any decision diagram library, see
+/// [`LddBackend`], and it does not compute the sinks. The arguments are as for [`explore_pbes_symbolic_game`].
+pub fn explore_pbes_symbolic<B: LddBackend>(
+    storage: &B,
     srf_pbes: SrfPbes,
     rewriter: DataRewriter,
     encoding: &SymbolicLpsOptions,
     strategy: ExplorationStrategy,
     cached: bool,
     timing: &Timing,
-) -> Result<LDDFunction, MercError> {
-    Ok(explore_pbes_symbolic_game(storage, srf_pbes, rewriter, encoding, strategy, cached, false, timing)?.vertices)
+) -> Result<B::Ldd, MercError> {
+    debug_assert!(
+        srf_pbes.is_unified(),
+        "explore_pbes_symbolic requires a PBES whose equations share one parameter vector; \
+         call `SrfPbes::unify_parameters` on it first"
+    );
+    let lps = PbesSrfLps::new(srf_pbes, rewriter)?;
+    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
+    debug!("{symbolic:?}");
+
+    let options = ReachabilityOptions {
+        strategy,
+        detect_deadlocks: false,
+        cached,
+    };
+    Ok(reachability_with_options(storage, &symbolic, &options, timing)?.states)
 }

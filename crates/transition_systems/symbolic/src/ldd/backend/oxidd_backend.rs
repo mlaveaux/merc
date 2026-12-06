@@ -364,6 +364,10 @@ impl LddOps for LDDManagerRef {
         set.len::<F64, FxBuildHasher>(&mut SatCountCache::default()).0
     }
 
+    fn node_count(&self, set: &LDDFunction) -> usize {
+        set.node_count()
+    }
+
     fn node(&self, set: &LDDFunction) -> Option<(Value, LDDFunction, LDDFunction)> {
         set.node()
     }

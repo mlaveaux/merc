@@ -1256,7 +1256,6 @@ dependencies = [
  "merc_tools",
  "merc_unsafety",
  "merc_utilities",
- "oxidd",
  "rustc-hash 2.1.3",
  "which",
 ]
