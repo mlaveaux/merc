@@ -1273,7 +1273,6 @@ name = "merc_data"
 version = "3.0.0"
 dependencies = [
  "ahash",
- "delegate",
  "merc_aterm",
  "merc_macros",
  "merc_number",
@@ -1408,7 +1407,6 @@ dependencies = [
 name = "merc_pbes"
 version = "3.0.0"
 dependencies = [
- "delegate",
  "ena",
  "log",
  "merc_aterm",

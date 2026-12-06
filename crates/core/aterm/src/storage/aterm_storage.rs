@@ -75,9 +75,9 @@ impl ATermStorage {
     /// Inserts a term with the given symbol and arguments into the storage,
     /// returning a pointer to the stored term and whether it was newly
     /// inserted.
-    pub(crate) fn insert<'a, 'b, 'c, S: Symb<'a, 'b>>(
+    pub(crate) fn insert<'c, S: Symb>(
         &'c self,
-        symbol: &'b S,
+        symbol: &S,
         args: &'c [ATermRef<'c>],
     ) -> (StablePointer<SharedTerm>, bool) {
         debug_assert_eq!(
@@ -109,14 +109,10 @@ impl ATermStorage {
     /// Taking the arguments as a generic `T: Term` slice lets callers pass the terms they already
     /// have (e.g. the input slice of [crate::ATerm::with_args]) without first materialising an
     /// intermediate `ATermRef` buffer.
-    pub(crate) fn insert_fixed<'a, 'b, 'c, 'd, S, T>(
-        &self,
-        symbol: &'b S,
-        args: &[T],
-    ) -> (StablePointer<SharedTerm>, bool)
+    pub(crate) fn insert_fixed<S, T>(&self, symbol: &S, args: &[T]) -> (StablePointer<SharedTerm>, bool)
     where
-        S: Symb<'a, 'b>,
-        T: Term<'c, 'd>,
+        S: Symb,
+        T: Term,
     {
         debug_assert_eq!(
             symbol.arity(),
@@ -141,13 +137,9 @@ impl ATermStorage {
     /// # Panics
     ///
     /// Panics when the iterator yields fewer items than the arity of the symbol.
-    pub(crate) fn insert_fixed_iter<'a, 'b, S, I>(
-        &self,
-        symbol: &'b S,
-        mut args: I,
-    ) -> (StablePointer<SharedTerm>, bool)
+    pub(crate) fn insert_fixed_iter<S, I>(&self, symbol: &S, mut args: I) -> (StablePointer<SharedTerm>, bool)
     where
-        S: Symb<'a, 'b>,
+        S: Symb,
         I: Iterator<Item = ATermIndex>,
     {
         let mut arg = || {

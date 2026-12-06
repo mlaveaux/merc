@@ -17,6 +17,26 @@ pub(crate) fn merc_derive_terms_impl(_attributes: TokenStream, input: TokenStrea
         // Generated code blocks are added to this list.
         let mut added = vec![];
 
+        // The methods that the user writes for each struct, which are also duplicated for its
+        // `Ref` struct, so the generated accessors below must not define them again.
+        let mut user_methods: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for item in content.iter() {
+            if let Item::Impl(implementation) = item
+                && implementation.trait_.is_none()
+                && let syn::Type::Path(path) = implementation.self_ty.as_ref()
+                && let Some(identifier) = path.path.get_ident()
+            {
+                let names = user_methods.entry(identifier.to_string()).or_default();
+                for item in &implementation.items {
+                    if let syn::ImplItem::Fn(func) = item
+                        && !func.attrs.iter().any(|attr| attr.meta.path().is_ident("merc_ignore"))
+                    {
+                        names.push(func.sig.ident.to_string());
+                    }
+                }
+            }
+        }
+
         for item in content.iter_mut() {
             match item {
                 Item::Struct(object) => {
@@ -86,9 +106,6 @@ pub(crate) fn merc_derive_terms_impl(_attributes: TokenStream, input: TokenStrea
                             generics
                         }
 
-                        // The generics from the struct with <'a, 'b> added for the Term trait.
-                        let generics_term = create_generics_with_lifetimes(&object.generics, &["'a", "'b"]);
-
                         // Only 'a prepended for the Ref<'a> struct.
                         let generics_ref = create_generics_with_lifetimes(&object.generics, &["'a"]);
 
@@ -106,6 +123,58 @@ pub(crate) fn merc_derive_terms_impl(_attributes: TokenStream, input: TokenStrea
                         // the implementation and both protect and borrow. Also add
                         // the conversion from and to an ATerm.
                         let name_ref = format_ident!("{}Ref", object.ident);
+
+                        // Accessors on the `Ref` struct whose results live as long as the referenced
+                        // term, like the inherent methods of `ATermRef`, except those the user defines.
+                        let defined = user_methods.get(&object.ident.to_string()).cloned().unwrap_or_default();
+                        let accessor_list: [(&str, TokenStream); 4] = [
+                            (
+                                "arg",
+                                quote!(
+                                    /// Returns the indexed argument, which lives as long as the referenced term.
+                                    pub fn arg(&self, index: usize) -> ATermRef<'a> {
+                                        self.term.arg(index)
+                                    }
+                                ),
+                            ),
+                            (
+                                "arguments",
+                                quote!(
+                                    /// Returns the arguments, which live as long as the referenced term.
+                                    pub fn arguments(&self) -> ATermArgs<'a> {
+                                        self.term.arguments()
+                                    }
+                                ),
+                            ),
+                            (
+                                "get_head_symbol",
+                                quote!(
+                                    /// Returns the head symbol, which lives as long as the referenced term.
+                                    pub fn get_head_symbol(&self) -> SymbolRef<'a> {
+                                        self.term.get_head_symbol()
+                                    }
+                                ),
+                            ),
+                            (
+                                "iter",
+                                quote!(
+                                    /// Returns an iterator over all subterms in pre-order.
+                                    pub fn iter(&self) -> TermIterator<'a> {
+                                        self.term.iter()
+                                    }
+                                ),
+                            ),
+                        ];
+                        let accessor_methods: Vec<TokenStream> = accessor_list
+                            .into_iter()
+                            .filter(|(method, _)| !defined.iter().any(|name| name == method))
+                            .map(|(_, tokens)| tokens)
+                            .collect();
+                        let accessors = quote!(
+                            impl #generics_ref #name_ref #generics_ref {
+                                #(#accessor_methods)*
+                            }
+                        );
                         let generated: TokenStream = quote!(
                             impl #generics #name #generics {
                                 pub fn copy #generics_ref(&'a self) -> #name_ref #generics_ref {
@@ -166,19 +235,13 @@ pub(crate) fn merc_derive_terms_impl(_attributes: TokenStream, input: TokenStrea
                                 }
                             }
 
-                            impl #generics_term Term<'a, 'b> for #name #generics where 'b: 'a {
-                                delegate! {
-                                    to self.term {
-                                        fn protect(&self) -> ATerm;
-                                        fn arg(&'b self, index: usize) -> ATermRef<'a>;
-                                        fn arguments(&'b self) -> ATermArgs<'a>;
-                                        fn copy(&'b self) -> ATermRef<'a>;
-                                        fn borrow(&self) -> ATermRef<'_>;
-                                        fn get_head_symbol(&'b self) -> SymbolRef<'a>;
-                                        fn iter(&'b self) -> TermIterator<'a>;
-                                        fn index(&self) -> usize;
-                                        fn shared(&self) -> &ATermIndex;
-                                    }
+                            impl #generics Term for #name #generics {
+                                fn borrow(&self) -> ATermRef<'_> {
+                                    self.term.borrow()
+                                }
+
+                                fn shared(&self) -> &ATermIndex {
+                                    self.term.shared()
                                 }
                             }
 
@@ -222,19 +285,15 @@ pub(crate) fn merc_derive_terms_impl(_attributes: TokenStream, input: TokenStrea
                                 }
                             }
 
-                            impl #generics_term Term<'a, '_> for #name_ref #generics_ref  {
-                                delegate! {
-                                    to self.term {
-                                        fn protect(&self) -> ATerm;
-                                        fn arg(&self, index: usize) -> ATermRef<'a>;
-                                        fn arguments(&self) -> ATermArgs<'a>;
-                                        fn copy(&self) -> ATermRef<'a>;
-                                        fn borrow(&self) -> ATermRef<'_>;
-                                        fn get_head_symbol(&self) -> SymbolRef<'a>;
-                                        fn iter(&self) -> TermIterator<'a>;
-                                        fn index(&self) -> usize;
-                                        fn shared(&self) -> &ATermIndex;
-                                    }
+                            #accessors
+
+                            impl #generics_ref Term for #name_ref #generics_ref {
+                                fn borrow(&self) -> ATermRef<'_> {
+                                    self.term.copy()
+                                }
+
+                                fn shared(&self) -> &ATermIndex {
+                                    self.term.shared()
                                 }
                             }
 

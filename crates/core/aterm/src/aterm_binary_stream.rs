@@ -21,7 +21,6 @@ use crate::ATermIntRef;
 use crate::ATermRef;
 use crate::Protected;
 use crate::ProtectedSend;
-use crate::Symb;
 use crate::Symbol;
 use crate::SymbolRef;
 use crate::Term;
@@ -677,7 +676,7 @@ pub(crate) struct ATermReadIter<'a, R: Read> {
     remaining: usize,
 }
 
-impl<'a, R: Read> Iterator for ATermReadIter<'a, R> {
+impl<R: Read> Iterator for ATermReadIter<'_, R> {
     type Item = Result<ATerm, MercError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -702,7 +701,7 @@ impl<'a, R: Read> Iterator for ATermReadIter<'a, R> {
     }
 }
 
-impl<'a, R: Read> ExactSizeIterator for ATermReadIter<'a, R> {
+impl<R: Read> ExactSizeIterator for ATermReadIter<'_, R> {
     fn len(&self) -> usize {
         self.remaining
     }

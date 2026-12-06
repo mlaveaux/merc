@@ -55,10 +55,7 @@ impl ExplicitPosition {
     }
 }
 
-impl<'a, 'b, T: Term<'a, 'b>> PositionIndexed<'b> for T
-where
-    'a: 'b,
-{
+impl<'b, T: Term> PositionIndexed<'b> for T {
     type Target<'c>
         = ATermRef<'c>
     where

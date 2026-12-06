@@ -30,8 +30,12 @@ A term is `c | f(t1, ..., tn) | u64`. Terms live in one global, maximally shared
   can be exponentially larger. Any algorithm must be linear in the DAG, not the tree (see
   traversal below).
 - **Owned and borrowed.** `ATerm` is an owned, protected term. `ATermRef<'a>` is a borrowed term
-  that is only valid while something protects it for `'a`. `Term<'a, 'b>` is the trait both
-  implement (`arg`, `arguments`, `copy`, `borrow`, `protect`, `get_head_symbol`, `iter`). Write
+  that is only valid while something protects it for `'a`. `Term` is the trait both implement:
+  an implementation only provides `borrow` (and `shared`), and `arg`, `arguments`, `copy`,
+  `protect`, `get_head_symbol` and `iter` read the term through that borrow, so their results live
+  as long as the borrow. `ATermRef<'a>` (and each typed `…Ref<'a>`) has inherent methods of the same
+  names whose results live for `'a`; take an `ATermRef<'a>` when a result must outlive the borrow.
+  `Symb` has the same shape for `Symbol` and `SymbolRef<'a>`. Write
   generic code against `Term`, take `&impl Term` or `ATermRef<'_>`, and call `protect()` only
   when the term must outlive the borrow. Typed wrappers come in pairs, `DataExpression` /
   `DataExpressionRef<'a>`.

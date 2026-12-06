@@ -7,8 +7,6 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use delegate::delegate;
-
 use merc_unsafety::ProtectionIndex;
 use merc_unsafety::ProtectionSet;
 use merc_unsafety::StablePointer;
@@ -28,42 +26,54 @@ use crate::storage::PoolReadGuard;
 use crate::storage::SharedTerm;
 use crate::storage::THREAD_TERM_POOL;
 
-/// Represents a first-order term, implemented for both the owned `ATerm` (no lifetime) and the
-/// borrowed `ATermRef<'a>`.
+/// Represents a first-order term, implemented for the owned [ATerm], the borrowed [ATermRef]
+/// and the typed wrappers around them.
 ///
-/// The two lifetimes let an implementation with `Self: 'b` require `'b: 'a`, so its methods can
-/// safely return `ATermRef<'a>` borrowed from `Self`.
-pub trait Term<'a, 'b> {
-    /// Protects the term from garbage collection, returning an owned [ATerm].
-    fn protect(&self) -> ATerm;
-
-    /// Returns the indexed argument of the term as an [ATermRef].
-    fn arg(&'b self, index: usize) -> ATermRef<'a>;
-
-    /// Returns the list of arguments as an [ATermArgs] collection.
-    fn arguments(&'b self) -> ATermArgs<'a>;
-
-    /// Makes a copy of the term, returning an [ATermRef] with the same lifetime as itself.
-    fn copy(&'b self) -> ATermRef<'a>;
-
-    /// Returns an [ATermRef] that lives as long as this borrow.
-    ///
-    /// Unlike [Term::copy] this works for any borrow, so generic code that
-    /// only has `&self` with an unrelated lifetime, such as a trait method,
-    /// can inspect both owned terms and references.
+/// An implementation only says how to borrow the term as an [ATermRef]. Every other method reads
+/// the term through that borrow, so its result lives as long as the borrow of `self`. The
+/// borrowed [ATermRef] has inherent methods of the same names whose results live as long as the
+/// referenced term instead, which method resolution prefers whenever the type is known.
+pub trait Term {
+    /// Returns the term as an [ATermRef] that lives as long as this borrow.
     fn borrow(&self) -> ATermRef<'_>;
-
-    /// Returns the head symbol of the term as a [SymbolRef].
-    fn get_head_symbol(&'b self) -> SymbolRef<'a>;
-
-    /// Returns a [TermIterator] over all arguments of the term in pre-order traversal.
-    fn iter(&'b self) -> TermIterator<'a>;
-
-    /// Returns a unique index of the term in the term pool.
-    fn index(&self) -> usize;
 
     /// Returns the [ATermIndex] of the term in the term pool.
     fn shared(&self) -> &ATermIndex;
+
+    /// Protects the term from garbage collection, returning an owned [ATerm].
+    fn protect(&self) -> ATerm {
+        self.borrow().protect()
+    }
+
+    /// Returns the indexed argument of the term.
+    fn arg(&self, index: usize) -> ATermRef<'_> {
+        self.borrow().arg(index)
+    }
+
+    /// Returns the arguments of the term as an [ATermArgs] iterator.
+    fn arguments(&self) -> ATermArgs<'_> {
+        self.borrow().arguments()
+    }
+
+    /// Returns the term as an [ATermRef]; the same as [Term::borrow].
+    fn copy(&self) -> ATermRef<'_> {
+        self.borrow()
+    }
+
+    /// Returns the head symbol of the term.
+    fn get_head_symbol(&self) -> SymbolRef<'_> {
+        self.borrow().get_head_symbol()
+    }
+
+    /// Returns a [TermIterator] over all subterms of the term in pre-order.
+    fn iter(&self) -> TermIterator<'_> {
+        self.borrow().iter()
+    }
+
+    /// Returns a unique index of the term in the term pool.
+    fn index(&self) -> usize {
+        self.shared().erased().as_ptr() as usize
+    }
 }
 
 /// Type alias for [ATerm] indices, representing a stable pointer to a [SharedTerm] in the term pool.
@@ -106,12 +116,14 @@ impl ATermRef<'_> {
     }
 }
 
-impl<'a, 'b> Term<'a, 'b> for ATermRef<'a> {
-    fn protect(&self) -> ATerm {
-        THREAD_TERM_POOL.with(|tp| tp.protect(&self.copy()))
+impl<'a> ATermRef<'a> {
+    /// Protects the term from garbage collection, returning an owned [ATerm].
+    pub fn protect(&self) -> ATerm {
+        THREAD_TERM_POOL.with(|tp| tp.protect(self))
     }
 
-    fn arg(&self, index: usize) -> ATermRef<'a> {
+    /// Returns the indexed argument of the term, which lives as long as this term.
+    pub fn arg(&self, index: usize) -> ATermRef<'a> {
         assert!(
             index < self.get_head_symbol().arity(),
             "arg({index}) is not defined for term {self:?}"
@@ -122,29 +134,33 @@ impl<'a, 'b> Term<'a, 'b> for ATermRef<'a> {
         unsafe { ATermRef::from_index(SharedTerm::argument_of(self.shared.erased(), index).shared()) }
     }
 
-    fn arguments(&self) -> ATermArgs<'a> {
+    /// Returns the arguments of the term, which live as long as this term.
+    pub fn arguments(&self) -> ATermArgs<'a> {
         ATermArgs::new(self.copy())
     }
 
-    fn copy(&self) -> ATermRef<'a> {
-        unsafe { ATermRef::from_index(self.shared()) }
+    /// Returns a copy of this reference, which lives as long as the referenced term rather than
+    /// this borrow.
+    pub fn copy(&self) -> ATermRef<'a> {
+        // SAFETY: the copy has the same lifetime `'a` as `self`.
+        unsafe { ATermRef::from_index(&self.shared) }
     }
 
-    fn borrow(&self) -> ATermRef<'_> {
-        self.copy()
-    }
-
-    fn get_head_symbol(&'b self) -> SymbolRef<'a> {
+    /// Returns the head symbol of the term, which lives as long as this term.
+    pub fn get_head_symbol(&self) -> SymbolRef<'a> {
         // SAFETY: `self` is an `ATermRef<'a>`, so the GC keeps the term, and thereby its symbol, alive for `'a`.
         unsafe { SharedTerm::symbol_of(self.shared.erased()) }
     }
 
-    fn iter(&self) -> TermIterator<'a> {
+    /// Returns a [TermIterator] over all subterms of the term in pre-order.
+    pub fn iter(&self) -> TermIterator<'a> {
         TermIterator::new(self.copy())
     }
+}
 
-    fn index(&self) -> usize {
-        self.shared.erased().as_ptr() as usize
+impl Term for ATermRef<'_> {
+    fn borrow(&self) -> ATermRef<'_> {
+        self.copy()
     }
 
     fn shared(&self) -> &ATermIndex {
@@ -250,43 +266,43 @@ pub struct ATerm {
 
 impl ATerm {
     /// Creates a new term with the given symbol and arguments.
-    pub fn with_args<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(symbol: &'b S, args: &'b [T]) -> ATerm {
+    pub fn with_args<S: Symb, T: Term>(symbol: &S, args: &[T]) -> ATerm {
         THREAD_TERM_POOL.with(|tp| tp.create_term_protected(symbol, args))
     }
 
     /// Creates a new term with the given symbol and an iterator over the arguments.
-    pub fn with_iter<'a, 'b, 'c, 'd, S, I, T>(symbol: &'b S, iter: I) -> ATerm
+    pub fn with_iter<S, I, T>(symbol: &S, iter: I) -> ATerm
     where
-        S: Symb<'a, 'b>,
+        S: Symb,
         I: IntoIterator<Item = T>,
-        T: Term<'c, 'd>,
+        T: Term,
     {
         THREAD_TERM_POOL.with(|tp| tp.create_term_iter(symbol, iter))
     }
 
     /// Creates a new term with the given symbol and an iterator over the arguments.
-    pub fn try_with_iter<'a, 'b, 'c, 'd, S, I, T>(symbol: &'b S, iter: I) -> Result<ATerm, MercError>
+    pub fn try_with_iter<S, I, T>(symbol: &S, iter: I) -> Result<ATerm, MercError>
     where
-        S: Symb<'a, 'b>,
+        S: Symb,
         I: IntoIterator<Item = Result<T, MercError>>,
-        T: Term<'c, 'd>,
+        T: Term,
     {
         THREAD_TERM_POOL.with(|tp| tp.try_create_term_iter(symbol, iter))
     }
 
     /// Creates a new term with the given symbol and a head term, along with a list of arguments.
-    pub fn with_iter_head<'a, 'b, 'c, 'd, 'e, 'f, I, S, T, H>(symbol: &'b S, head: &'d H, iter: I) -> ATerm
+    pub fn with_iter_head<I, S, T, H>(symbol: &S, head: &H, iter: I) -> ATerm
     where
-        S: Symb<'a, 'b>,
-        H: Term<'c, 'd>,
+        S: Symb,
+        H: Term,
         I: IntoIterator<Item = T>,
-        T: Term<'e, 'f>,
+        T: Term,
     {
         THREAD_TERM_POOL.with(|tp| tp.create_term_iter_head(symbol, head, iter))
     }
 
     /// Creates a new constant term (arity 0) for the given symbol.
-    pub fn constant<'a, 'b, S: Symb<'a, 'b>>(symbol: &'b S) -> ATerm {
+    pub fn constant<S: Symb>(symbol: &S) -> ATerm {
         THREAD_TERM_POOL.with(|tp| tp.create_constant(symbol))
     }
 
@@ -308,11 +324,7 @@ impl ATerm {
     }
 
     /// Replace this term by the given term in place.
-    pub fn replace<'a, 'b, T>(&mut self, value: Return<T>)
-    where
-        T: Term<'a, 'b>,
-        'b: 'a,
-    {
+    pub fn replace<T: Term>(&mut self, value: Return<T>) {
         // Replace the current term in the protection set by the value.
         // SAFETY: `value` still holds the recursive read guard, so no garbage
         // collection can run before `tp.replace` registers this index under
@@ -340,22 +352,7 @@ impl ATerm {
     }
 }
 
-impl<'a, 'b> Term<'a, 'b> for ATerm
-where
-    'b: 'a,
-{
-    delegate! {
-        to self.get() {
-            fn protect(&self) -> ATerm;
-            fn arg(&'b self, index: usize) -> ATermRef<'a>;
-            fn arguments(&'b self) -> ATermArgs<'a>;
-            fn copy(&'b self) -> ATermRef<'a>;
-            fn get_head_symbol(&'b self) -> SymbolRef<'a>;
-            fn iter(&'b self) -> TermIterator<'a>;
-            fn index(&self) -> usize;
-        }
-    }
-
+impl Term for ATerm {
     fn borrow(&self) -> ATermRef<'_> {
         self.get()
     }
@@ -523,22 +520,7 @@ impl Ord for ATermSend {
     }
 }
 
-impl<'a, 'b> Term<'a, 'b> for ATermSend
-where
-    'b: 'a,
-{
-    delegate! {
-        to self.get() {
-            fn protect(&self) -> ATerm;
-            fn arg(&'b self, index: usize) -> ATermRef<'a>;
-            fn arguments(&'b self) -> ATermArgs<'a>;
-            fn copy(&'b self) -> ATermRef<'a>;
-            fn get_head_symbol(&'b self) -> SymbolRef<'a>;
-            fn iter(&'b self) -> TermIterator<'a>;
-            fn index(&self) -> usize;
-        }
-    }
-
+impl Term for ATermSend {
     fn borrow(&self) -> ATermRef<'_> {
         self.get()
     }
@@ -565,22 +547,13 @@ impl<T> Return<T> {
     }
 }
 
-impl<'a, 'b, T: Term<'a, 'b>> Term<'a, 'b> for Return<T>
-where
-    'b: 'a,
-{
-    delegate! {
-        to self.term {
-            fn protect(&self) -> ATerm;
-            fn arg(&'b self, index: usize) -> ATermRef<'a>;
-            fn arguments(&'b self) -> ATermArgs<'a>;
-            fn copy(&'b self) -> ATermRef<'a>;
-            fn borrow(&self) -> ATermRef<'_>;
-            fn get_head_symbol(&'b self) -> SymbolRef<'a>;
-            fn iter(&'b self) -> TermIterator<'a>;
-            fn index(&self) -> usize;
-            fn shared(&self) -> &ATermIndex;
-        }
+impl<T: Term> Term for Return<T> {
+    fn borrow(&self) -> ATermRef<'_> {
+        self.term.borrow()
+    }
+
+    fn shared(&self) -> &ATermIndex {
+        self.term.shared()
     }
 }
 
@@ -695,41 +668,13 @@ impl<'a> Iterator for TermIterator<'a> {
 
 /// Blanket implementation so a `&T` can be passed anywhere a `T: Term` is expected, letting
 /// callers pass borrowed terms without an explicit `.copy()`.
-impl<'a, 'b, T: Term<'a, 'b>> Term<'a, 'b> for &'b T {
-    fn protect(&self) -> ATerm {
-        (*self).protect()
-    }
-
-    fn arg(&self, index: usize) -> ATermRef<'a> {
-        (*self).arg(index)
-    }
-
-    fn arguments(&self) -> ATermArgs<'a> {
-        (*self).arguments()
-    }
-
-    fn copy(&self) -> ATermRef<'a> {
-        (*self).copy()
-    }
-
+impl<T: Term + ?Sized> Term for &T {
     fn borrow(&self) -> ATermRef<'_> {
-        (*self).borrow()
-    }
-
-    fn get_head_symbol(&self) -> SymbolRef<'a> {
-        (*self).get_head_symbol()
-    }
-
-    fn iter(&self) -> TermIterator<'a> {
-        (*self).iter()
-    }
-
-    fn index(&self) -> usize {
-        (*self).index()
+        (**self).borrow()
     }
 
     fn shared(&self) -> &ATermIndex {
-        (*self).shared()
+        (**self).shared()
     }
 }
 

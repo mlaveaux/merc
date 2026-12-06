@@ -125,7 +125,7 @@ impl SymbolPool {
 
     /// Returns the arity of the function symbol
     #[allow(dead_code)]
-    pub(crate) fn symbol_arity<'a, 'b, S: Symb<'a, 'b>>(&self, symbol: &'b S) -> usize {
+    pub(crate) fn symbol_arity<S: Symb>(&self, symbol: &S) -> usize {
         // SAFETY: `symbol` borrows a live symbol for the duration of the call.
         unsafe { symbol.shared().deref() }.arity()
     }

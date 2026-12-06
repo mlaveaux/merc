@@ -10,7 +10,6 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-delegate.workspace = true
 ena.workspace = true
 log.workspace = true
 rustc-hash.workspace = true

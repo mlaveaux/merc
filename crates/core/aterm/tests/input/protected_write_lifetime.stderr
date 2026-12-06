@@ -1,19 +1,19 @@
 error: lifetime may not live long enough
-  --> tests/input/protected_write_lifetime.rs:17:37
+  --> tests/input/protected_write_lifetime.rs:16:37
    |
-17 |     let t = container.write(|write| write.pop().unwrap());
+16 |     let t = container.write(|write| write.pop().unwrap());
    |                              ------ ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                              |    |
    |                              |    return type of closure is ATermRef<'2>
    |                              has type `&'1 mut ProtectedWriteGuard<'1, '_, Vec<ATermRef<'1>>>`
 
 error: lifetime may not live long enough
-  --> tests/input/protected_write_lifetime.rs:24:9
+  --> tests/input/protected_write_lifetime.rs:23:9
    |
-21 |     let t = container.write(|write| {
+20 |     let t = container.write(|write| {
    |                              ------ return type of closure is ATermRef<'2>
    |                              |
    |                              has type `&'1 mut ProtectedWriteGuard<'1, '_, Vec<ATermRef<'1>>>`
 ...
-24 |         t
+23 |         t
    |         ^ returning this value requires that `'1` must outlive `'2`

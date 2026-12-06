@@ -3,7 +3,6 @@
 use std::fmt;
 use std::hash::Hash;
 
-use delegate::delegate;
 use itertools::Itertools;
 
 use merc_aterm::ATerm;
@@ -13,7 +12,6 @@ use merc_aterm::ATermList;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermString;
 use merc_aterm::Markable;
-use merc_aterm::Symb;
 use merc_aterm::SymbolRef;
 use merc_aterm::Term;
 use merc_aterm::TermIterator;
@@ -328,17 +326,17 @@ mod inner {
 pub use inner::*;
 
 /// Checks if the given term's head symbol represents a TimedMultiAction in mCRL2.
-fn is_mcrl2_timed_multi_action<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+fn is_mcrl2_timed_multi_action<T: Term>(term: &T) -> bool {
     is_mcrl2_timed_multi_action_symbol(&term.get_head_symbol())
 }
 
 /// Checks if the given term's head symbol represents an Action in mCRL2.
-fn is_mcrl2_action<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+fn is_mcrl2_action<T: Term>(term: &T) -> bool {
     is_mcrl2_action_symbol(&term.get_head_symbol())
 }
 
 /// Checks if the given term's head symbol represents an ActionLabel in mCRL2.
-fn is_mcrl2_action_label<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+fn is_mcrl2_action_label<T: Term>(term: &T) -> bool {
     is_mcrl2_action_label_symbol(&term.get_head_symbol())
 }
 

@@ -1,8 +1,6 @@
 use std::fmt;
 use std::ops::Deref;
 
-use delegate::delegate;
-
 use merc_aterm::ATerm;
 use merc_aterm::ATermArgs;
 use merc_aterm::ATermIndex;
@@ -10,7 +8,6 @@ use merc_aterm::ATermList;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermString;
 use merc_aterm::Markable;
-use merc_aterm::Symb;
 use merc_aterm::SymbolRef;
 use merc_aterm::Term;
 use merc_aterm::TermIterator;
@@ -184,7 +181,7 @@ mod inner {
 
         /// The inverse of [`Self::to_term`]: reads the kind back from the
         /// leaf term stored as a `SortCons`'s first argument.
-        fn from_term<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> ContainerSortKind {
+        fn from_term<T: Term>(term: &T) -> ContainerSortKind {
             DATA_SYMBOLS.with_borrow(|ds| {
                 let symbol = term.get_head_symbol();
                 if symbol == ds.list_container_symbol.copy() {

@@ -191,7 +191,6 @@ mod tests {
     use crate::ATerm;
     use crate::ATermInt;
     use crate::ParseTermError;
-    use crate::Symb;
     use crate::Term;
     use crate::is_int_term;
 

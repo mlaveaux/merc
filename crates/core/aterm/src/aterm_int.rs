@@ -7,18 +7,17 @@ use crate::Term;
 use crate::storage::THREAD_TERM_POOL;
 
 /// Returns true if the term is an [ATermInt] term.
-pub fn is_int_term<'a, 'b, T: Term<'a, 'b>>(t: &'b T) -> bool {
+pub fn is_int_term<T: Term>(t: &T) -> bool {
     THREAD_TERM_POOL.with(|tp| *tp.int_symbol() == t.get_head_symbol())
 }
 
 /// Returns true if the given symbol is the special integer symbol used by [ATermInt].
-pub(crate) fn is_int_symbol<'a, 'b, S: Symb<'a, 'b>>(f: &'b S) -> bool {
+pub(crate) fn is_int_symbol<S: Symb>(f: &S) -> bool {
     THREAD_TERM_POOL.with(|tp| *tp.int_symbol() == f.copy())
 }
 
 #[merc_derive_terms]
 mod inner {
-    use delegate::delegate;
 
     use merc_macros::merc_ignore;
     use merc_macros::merc_term;

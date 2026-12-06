@@ -3,7 +3,6 @@ use std::mem::ManuallyDrop;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermString;
-use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_utilities::BinaryChain;
 use merc_utilities::Boolean;
@@ -116,7 +115,7 @@ impl DataExpression {
 }
 
 /// Returns true iff `term` is the `Bool` literal `value`, in constant time.
-pub fn is_bool_literal<'a, 'b>(term: &'b impl Term<'a, 'b>, value: bool) -> bool {
+pub fn is_bool_literal(term: &impl Term, value: bool) -> bool {
     let literal = if value { &TRUE_LITERAL } else { &FALSE_LITERAL };
     literal.with(|literal| term.copy() == literal.copy())
 }
@@ -134,7 +133,7 @@ impl Clone for DataExpressionRef<'_> {
     }
 }
 
-impl<'a> BinaryChain for DataExpressionRef<'a> {
+impl BinaryChain for DataExpressionRef<'_> {
     type Op = BoolConnective;
 
     fn binary_operands(&self, op: BoolConnective) -> Option<(Self, Self)> {

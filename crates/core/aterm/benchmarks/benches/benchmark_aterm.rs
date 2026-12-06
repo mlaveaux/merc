@@ -17,7 +17,6 @@ use criterion::criterion_main;
 use merc_aterm::ATerm;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermSend;
-use merc_aterm::Symb;
 use merc_aterm::Symbol;
 use merc_aterm::Term;
 use merc_aterm::storage::THREAD_TERM_POOL;

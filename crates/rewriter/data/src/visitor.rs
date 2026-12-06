@@ -2,8 +2,7 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::ops::ControlFlow;
 
-use merc_aterm::Symb;
-use merc_aterm::Term;
+use merc_aterm::ATermRef;
 use merc_utilities::Step;
 use merc_utilities::Visit;
 
@@ -212,7 +211,7 @@ where
     type Error = E;
 
     fn visit_variable(&mut self, variable: &DataVariableRef<'a>, context: C) -> Visit<Infallible, C, T, E> {
-        (self.function)(&DataExpressionRef::from(Term::copy(variable)), context)
+        (self.function)(&DataExpressionRef::from(ATermRef::from(variable.copy())), context)
     }
 
     fn visit_function_symbol(
@@ -220,23 +219,26 @@ where
         function_symbol: &DataFunctionSymbolRef<'a>,
         context: C,
     ) -> Visit<Infallible, C, T, E> {
-        (self.function)(&DataExpressionRef::from(Term::copy(function_symbol)), context)
+        (self.function)(
+            &DataExpressionRef::from(ATermRef::from(function_symbol.copy())),
+            context,
+        )
     }
 
     fn visit_machine_number(&mut self, number: &MachineNumberRef<'a>, context: C) -> Visit<Infallible, C, T, E> {
-        (self.function)(&DataExpressionRef::from(Term::copy(number)), context)
+        (self.function)(&DataExpressionRef::from(ATermRef::from(number.copy())), context)
     }
 
     fn visit_application(&mut self, application: &DataApplicationRef<'a>, context: C) -> Visit<Infallible, C, T, E> {
-        (self.function)(&DataExpressionRef::from(Term::copy(application)), context)
+        (self.function)(&DataExpressionRef::from(ATermRef::from(application.copy())), context)
     }
 
     fn visit_binder(&mut self, binder: &DataAbstractionRef<'a>, context: C) -> Visit<Infallible, C, T, E> {
-        (self.function)(&DataExpressionRef::from(Term::copy(binder)), context)
+        (self.function)(&DataExpressionRef::from(ATermRef::from(binder.copy())), context)
     }
 
     fn visit_where_clause(&mut self, clause: &DataWhereClauseRef<'a>, context: C) -> Visit<Infallible, C, T, E> {
-        (self.function)(&DataExpressionRef::from(Term::copy(clause)), context)
+        (self.function)(&DataExpressionRef::from(ATermRef::from(clause.copy())), context)
     }
 }
 

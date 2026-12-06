@@ -6,7 +6,6 @@ use merc_utilities::MercError;
 use merc_utilities::debug_trace;
 
 use crate::ATerm;
-use crate::Symb;
 use crate::Symbol;
 use crate::Term;
 use crate::storage::ThreadTermPool;

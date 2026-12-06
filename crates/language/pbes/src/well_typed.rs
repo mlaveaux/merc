@@ -5,7 +5,6 @@ use std::fmt;
 use std::ops::ControlFlow;
 
 use merc_aterm::ATermRef;
-use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::DataAbstractionRef;
 use merc_data::DataApplicationRef;
@@ -196,7 +195,7 @@ impl Checker<'_> {
                 }
                 PbesKind::Instantiation(instantiation) => {
                     self.check_instantiation(location, &instantiation)?;
-                    for argument in list_elements(Term::copy(&instantiation).arg(1)) {
+                    for argument in list_elements(ATermRef::from(instantiation.copy()).arg(1)) {
                         data.try_visit(&DataExpressionRef::from(argument), scope)?;
                     }
                 }
@@ -234,7 +233,7 @@ impl Checker<'_> {
             });
         };
 
-        let arguments = list_elements(Term::copy(instantiation).arg(1));
+        let arguments = list_elements(ATermRef::from(instantiation.copy()).arg(1));
         let parameters = declaration.parameters().to_vec();
         let matches = arguments.len() == parameters.len()
             && arguments.iter().zip(parameters.iter()).all(|(argument, parameter)| {
@@ -313,7 +312,7 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
         variable: &DataVariableRef<'a>,
         scope: usize,
     ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        if self.seen.insert((Term::copy(variable), scope))
+        if self.seen.insert((ATermRef::from(variable.copy()), scope))
             && !self.scopes.binds(scope, variable)
             && !self.global_variables.iter().any(|global| global.copy() == *variable)
         {
@@ -331,7 +330,9 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
         application: &DataApplicationRef<'a>,
         scope: usize,
     ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        Ok(ControlFlow::Continue(self.step(Term::copy(application), scope)))
+        Ok(ControlFlow::Continue(
+            self.step(ATermRef::from(application.copy()), scope),
+        ))
     }
 
     fn visit_binder(
@@ -339,7 +340,7 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
         binder: &DataAbstractionRef<'a>,
         scope: usize,
     ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        let step = match self.step(Term::copy(binder), scope) {
+        let step = match self.step(ATermRef::from(binder.copy()), scope) {
             Step::Into(scope) => Step::Into(self.scopes.push(scope, binder.variables().to_vec(), false)),
             step => step,
         };
@@ -351,11 +352,11 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
         clause: &DataWhereClauseRef<'a>,
         scope: usize,
     ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        if let Step::Into(scope) = self.step(Term::copy(clause), scope) {
+        if let Step::Into(scope) = self.step(ATermRef::from(clause.copy()), scope) {
             // The traversal would visit the values of the declarations and the body in the same
             // scope, but only the body is in the scope of the declared variables, so both are
             // visited here instead.
-            let declarations = list_elements(Term::copy(clause).arg(1));
+            let declarations = list_elements(ATermRef::from(clause.copy()).arg(1));
             for declaration in &declarations {
                 self.try_visit(&DataExpressionRef::from(declaration.arg(1)), scope)?;
             }
@@ -365,7 +366,7 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
                 .map(|declaration| DataVariable::from(declaration.arg(0).protect()))
                 .collect();
             let inner = self.scopes.push(scope, variables, false);
-            self.try_visit(&DataExpressionRef::from(Term::copy(clause).arg(0)), inner)?;
+            self.try_visit(&DataExpressionRef::from(ATermRef::from(clause.copy()).arg(0)), inner)?;
         }
 
         Ok(ControlFlow::Continue(Step::Prune))

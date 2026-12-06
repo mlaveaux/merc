@@ -5,7 +5,6 @@ use std::ptr::slice_from_raw_parts_mut;
 
 use merc_aterm::ATermIndex;
 use merc_aterm::ATermRef;
-use merc_aterm::Symb;
 use merc_aterm::SymbolRef;
 use merc_aterm::Term;
 use merc_aterm::storage::SharedTerm;
@@ -40,7 +39,7 @@ unsafe fn node_to_index(node: *const c_void) -> ATermIndex {
 }
 
 /// Returns the shared term node address backing a term reference.
-fn node_of<'a, T: Term<'a, 'a>>(term: &T) -> *const c_void {
+fn node_of<T: Term>(term: &T) -> *const c_void {
     // SAFETY: `term: &T` is a live borrow, so the `SharedTerm` it points into is live for the
     // duration of this call.
     unsafe { term.shared().ptr() }.as_ptr() as *const c_void
@@ -142,7 +141,7 @@ pub fn rewrite_vtable() -> SabreRewriteVTable {
 }
 
 /// Builds a borrowed reference handle for a term owned by the host.
-pub fn data_expression_ref_from_term<'a, T: Term<'a, 'a>>(term: &T) -> DataExpressionRefFFI<'a> {
+pub fn data_expression_ref_from_term<T: Term>(term: &T) -> DataExpressionRefFFI<'_> {
     DataExpressionRefFFI::from_raw(node_of(term))
 }
 

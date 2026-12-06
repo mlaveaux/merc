@@ -2,7 +2,6 @@
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermInt;
-use merc_aterm::Symb;
 use merc_aterm::Symbol;
 use merc_aterm::Term;
 use merc_aterm::TermBuilder;

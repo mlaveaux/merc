@@ -114,7 +114,7 @@ impl ThreadTermPool {
     }
 
     /// Creates a constant [ATerm] (arity 0) for the given symbol.
-    pub fn create_constant<'a, 'b, S: Symb<'a, 'b>>(&self, symbol: &'b S) -> ATerm {
+    pub fn create_constant<S: Symb>(&self, symbol: &S) -> ATerm {
         assert!(symbol.arity() == 0, "A constant should not have arity > 0");
 
         let empty_args: [ATermRef<'_>; 0] = [];
@@ -132,11 +132,7 @@ impl ThreadTermPool {
     }
 
     /// Create a term with the given arguments
-    pub fn create_term<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(
-        &self,
-        symbol: &'b S,
-        args: &'b [T],
-    ) -> Return<ATermRef<'static>> {
+    pub fn create_term<S: Symb, T: Term>(&self, symbol: &S, args: &[T]) -> Return<ATermRef<'static>> {
         // We cannot perform garbage collection afterwards since the guard is alive in the return.
         self.trigger_garbage_collection();
 
@@ -151,11 +147,7 @@ impl ThreadTermPool {
     }
 
     /// Create a protected term with the given arguments.
-    pub fn create_term_protected<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(
-        &self,
-        symbol: &'b S,
-        args: &'b [T],
-    ) -> ATerm {
+    pub fn create_term_protected<S: Symb, T: Term>(&self, symbol: &S, args: &[T]) -> ATerm {
         self.trigger_garbage_collection();
 
         let (index, inserted, guard) = self.create_term_index(symbol, args);
@@ -171,10 +163,10 @@ impl ThreadTermPool {
 
     /// Looks up or inserts the term with the given symbol and arguments, returning its index,
     /// whether it was inserted, and the read guard that keeps it alive.
-    fn create_term_index<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(
+    fn create_term_index<S: Symb, T: Term>(
         &self,
-        symbol: &'b S,
-        args: &'b [T],
+        symbol: &S,
+        args: &[T],
     ) -> (ATermIndex, bool, RecursiveLockReadGuard<'_, GlobalTermPool>) {
         let guard = self.term_pool.read_recursive().expect("Lock poisoned!");
 
@@ -220,11 +212,11 @@ impl ThreadTermPool {
     /// internal argument buffer is borrowed, so an iterator that itself constructs terms
     /// (e.g. through [ATerm::with_args] or [crate::ATerm::with_iter]) panics with a
     /// `RefCell` double borrow.
-    pub fn create_term_iter<'a, 'b, 'c, 'd, S, I, T>(&self, symbol: &'b S, args: I) -> ATerm
+    pub fn create_term_iter<S, I, T>(&self, symbol: &S, args: I) -> ATerm
     where
-        S: Symb<'a, 'b>,
+        S: Symb,
         I: IntoIterator<Item = T>,
-        T: Term<'c, 'd>,
+        T: Term,
     {
         let guard = self.term_pool.read_recursive().expect("Lock poisoned!");
 
@@ -264,11 +256,11 @@ impl ThreadTermPool {
     /// The iterator is driven while an internal argument buffer is borrowed, so an
     /// iterator that itself constructs terms panics with a `RefCell` double borrow;
     /// see [Self::create_term_iter].
-    pub fn try_create_term_iter<'a, 'b, 'c, 'd, S, I, T>(&self, symbol: &'b S, args: I) -> Result<ATerm, MercError>
+    pub fn try_create_term_iter<S, I, T>(&self, symbol: &S, args: I) -> Result<ATerm, MercError>
     where
-        S: Symb<'a, 'b>,
+        S: Symb,
         I: IntoIterator<Item = Result<T, MercError>>,
-        T: Term<'c, 'd>,
+        T: Term,
     {
         let guard = self.term_pool.read_recursive().expect("Lock poisoned!");
         let mut arguments = self.tmp_arguments.borrow_mut();
@@ -297,17 +289,12 @@ impl ThreadTermPool {
     /// For symbols with arity above the fixed-arity limit the iterator is driven while an
     /// internal argument buffer is borrowed, so an iterator that itself constructs terms
     /// panics with a `RefCell` double borrow; see [Self::create_term_iter].
-    pub fn create_term_iter_head<'a, 'b, 'c, 'd, 'e, 'f, S, H, I, T>(
-        &self,
-        symbol: &'b S,
-        head: &'d H,
-        args: I,
-    ) -> ATerm
+    pub fn create_term_iter_head<S, H, I, T>(&self, symbol: &S, head: &H, args: I) -> ATerm
     where
-        S: Symb<'a, 'b>,
-        H: Term<'c, 'd>,
+        S: Symb,
+        H: Term,
         I: IntoIterator<Item = T>,
-        T: Term<'e, 'f>,
+        T: Term,
     {
         let guard = self.term_pool.read_recursive().expect("Lock poisoned!");
 
@@ -762,7 +749,6 @@ mod tests {
 
     use crate::ATerm;
     use crate::ATermRef;
-    use crate::Symb;
     use crate::Symbol;
     use crate::Term;
     use crate::storage::THREAD_TERM_POOL;

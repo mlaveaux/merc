@@ -15,7 +15,7 @@ pub fn undefined_real() -> DataExpression {
 }
 
 /// Returns true iff `term` is exactly the data expression returned by [`undefined_real`].
-pub fn is_undefined_real<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_undefined_real<T: Term>(term: &T) -> bool {
     let candidate = DataExpressionRef::from(term.copy());
     candidate.protect() == undefined_real()
 }

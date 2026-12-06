@@ -905,7 +905,6 @@ name = "merc_data"
 version = "3.0.0"
 dependencies = [
  "ahash",
- "delegate",
  "merc_aterm",
  "merc_macros",
  "merc_number",

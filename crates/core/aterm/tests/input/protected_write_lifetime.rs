@@ -2,7 +2,6 @@ use merc_aterm::ATerm;
 use merc_aterm::ATermRef;
 use merc_aterm::Protected;
 use merc_aterm::Symbol;
-use merc_aterm::Term;
 
 // A term removed from the container is no longer protected, so it must not outlive the write
 // access that removed it: after that a garbage collection may free it.

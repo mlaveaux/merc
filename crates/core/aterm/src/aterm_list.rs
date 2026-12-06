@@ -3,26 +3,22 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use delegate::delegate;
 use itertools::Itertools;
 use merc_utilities::MercError;
 
 use crate::ATerm;
-use crate::ATermArgs;
 use crate::ATermIndex;
 use crate::ATermRef;
-use crate::SymbolRef;
 use crate::Term;
-use crate::TermIterator;
 use crate::storage::THREAD_TERM_POOL;
 
 /// Returns true iff the term is a [ATermList] list term.
-pub fn is_list_term<'a, 'b, T: Term<'a, 'b>>(t: &'b T) -> bool {
+pub fn is_list_term<T: Term>(t: &T) -> bool {
     THREAD_TERM_POOL.with(|tp| *tp.list_symbol() == t.get_head_symbol())
 }
 
 /// Returns true iff the term is an empty [ATermList].
-pub(crate) fn is_empty_list_term<'a, 'b, T: Term<'a, 'b>>(t: &'b T) -> bool {
+pub(crate) fn is_empty_list_term<T: Term>(t: &T) -> bool {
     THREAD_TERM_POOL.with(|tp| *tp.empty_list_symbol() == t.get_head_symbol())
 }
 
@@ -39,7 +35,7 @@ pub struct ATermList<T> {
     _marker: PhantomData<T>,
 }
 
-// TODO: This should use the trait Term<'a, 'b>
+// TODO: This should use the trait Term
 impl<T: From<ATerm>> ATermList<T> {
     /// Obtain the head, i.e. the first element, of the list.
     pub fn head(&self) -> T {
@@ -115,22 +111,13 @@ impl<T> ATermList<T> {
     }
 }
 
-impl<'a, 'b, T> Term<'a, 'b> for ATermList<T>
-where
-    'b: 'a,
-{
-    delegate! {
-        to self.term {
-            fn protect(&self) -> ATerm;
-            fn arg(&'b self, index: usize) -> ATermRef<'a>;
-            fn arguments(&'b self) -> ATermArgs<'a>;
-            fn copy(&'b self) -> ATermRef<'a>;
-            fn borrow(&self) -> ATermRef<'_>;
-            fn get_head_symbol(&'b self) -> SymbolRef<'a>;
-            fn iter(&'b self) -> TermIterator<'a>;
-            fn index(&self) -> usize;
-            fn shared(&self) -> &ATermIndex;
-        }
+impl<T> Term for ATermList<T> {
+    fn borrow(&self) -> ATermRef<'_> {
+        self.term.borrow()
+    }
+
+    fn shared(&self) -> &ATermIndex {
+        self.term.shared()
     }
 }
 
