@@ -4,6 +4,7 @@ mod cpu_topology;
 mod direct_mapped_cache;
 mod discovered_set;
 mod explore;
+mod index_table;
 mod lps;
 mod permuted_lps;
 mod sequence_forest;
