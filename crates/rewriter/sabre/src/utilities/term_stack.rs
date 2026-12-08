@@ -221,17 +221,13 @@ impl TermStack {
     }
 
     // See [evaluate_with]
-    pub fn evaluate<'a, 'b, T: Term<'a, 'b>>(&self, term: &'b T) -> DataExpression {
+    pub fn evaluate<T: Term>(&self, term: &T) -> DataExpression {
         let mut builder = TermStackBuilder::new();
         self.evaluate_with(term, &mut builder)
     }
 
     /// Evaluate the rhs stack for the given term and returns the result.
-    pub fn evaluate_with<'a, 'b, T: Term<'a, 'b>>(
-        &self,
-        term: &'b T,
-        builder: &mut TermStackBuilder,
-    ) -> DataExpression {
+    pub fn evaluate_with<T: Term>(&self, term: &T, builder: &mut TermStackBuilder) -> DataExpression {
         let stack = &mut builder.stack;
         stack.terms.write(|write| {
             write.clear();

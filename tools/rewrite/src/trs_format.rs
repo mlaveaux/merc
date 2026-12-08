@@ -27,7 +27,7 @@ pub struct SimpleTermFormatter<'a> {
 }
 
 impl SimpleTermFormatter<'_> {
-    pub fn new<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> SimpleTermFormatter<'a> {
+    pub fn new<T: Term>(term: &T) -> SimpleTermFormatter<'_> {
         SimpleTermFormatter { term: term.copy() }
     }
 }

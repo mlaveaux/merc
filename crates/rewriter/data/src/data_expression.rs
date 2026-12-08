@@ -2,7 +2,6 @@ use std::fmt;
 use std::ops::Deref;
 
 use ahash::AHashSet;
-use delegate::delegate;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermArgs;
@@ -12,7 +11,6 @@ use merc_aterm::ATermList;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermString;
 use merc_aterm::Markable;
-use merc_aterm::Symb;
 use merc_aterm::SymbolRef;
 use merc_aterm::Term;
 use merc_aterm::TermBuilder;
@@ -346,7 +344,7 @@ mod inner {
     impl DataApplication {
         /// Create a new data application with the given head and arguments.
         #[merc_ignore]
-        pub fn with_args<'a, 'b, H: Term<'a, 'b>, T: Term<'a, 'b>>(head: &'b H, arguments: &'b [T]) -> DataApplication {
+        pub fn with_args<H: Term, T: Term>(head: &H, arguments: &[T]) -> DataApplication {
             DATA_SYMBOLS.with_borrow_mut(|ds| {
                 let symbol = ds.get_data_application_symbol(arguments.len() + 1).copy();
 
@@ -361,11 +359,11 @@ mod inner {
         ///
         /// `arity` must equal the number of elements the `arguments` iterator yields.
         #[merc_ignore]
-        pub fn with_iter<'a, 'b, 'c, 'd, T, H, I>(head: &'b H, arity: usize, arguments: I) -> DataApplication
+        pub fn with_iter<T, H, I>(head: &H, arity: usize, arguments: I) -> DataApplication
         where
             I: Iterator<Item = T>,
-            T: Term<'c, 'd>,
-            H: Term<'a, 'b>,
+            T: Term,
+            H: Term,
         {
             DATA_SYMBOLS.with_borrow_mut(|ds| {
                 let symbol = ds.get_data_application_symbol(arity + 1).copy();

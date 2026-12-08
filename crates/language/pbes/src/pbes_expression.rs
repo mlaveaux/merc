@@ -2,7 +2,6 @@ use std::fmt;
 use std::mem::ManuallyDrop;
 use std::ops::ControlFlow;
 
-use delegate::delegate;
 use merc_aterm::ATerm;
 use merc_aterm::ATermArgs;
 use merc_aterm::ATermIndex;
@@ -77,17 +76,17 @@ impl PbesSymbols {
 }
 
 /// Returns true iff `term` is a propositional variable instantiation `X(e₁, …, eₙ)`.
-pub fn is_propositional_variable_instantiation<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_propositional_variable_instantiation<T: Term>(term: &T) -> bool {
     PBES_SYMBOLS.with(|symbols| term.get_head_symbol() == symbols.instantiation.copy())
 }
 
 /// Returns true iff `term` is a propositional variable declaration `X(d₁: D₁, …, dₙ: Dₙ)`.
-pub fn is_propositional_variable<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_propositional_variable<T: Term>(term: &T) -> bool {
     PBES_SYMBOLS.with(|symbols| term.get_head_symbol() == symbols.variable.copy())
 }
 
 /// Returns true iff `term` is a PBES expression. Only the head symbol is inspected.
-pub fn is_pbes_expression<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_pbes_expression<T: Term>(term: &T) -> bool {
     let head = term.get_head_symbol();
     let is_connective = PBES_SYMBOLS.with(|symbols| {
         [
@@ -129,7 +128,7 @@ impl FixpointSymbol {
     }
 
     /// The fixpoint represented by `term`, or `None` if `term` is not `Mu` or `Nu`.
-    pub fn from_term<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Option<Self> {
+    pub fn from_term<T: Term>(term: &T) -> Option<Self> {
         let head = term.get_head_symbol();
         PBES_SYMBOLS.with(|symbols| {
             if head == symbols.mu.copy() {
@@ -380,7 +379,7 @@ impl Clone for PbesExpressionRef<'_> {
     }
 }
 
-impl<'a> BinaryChain for PbesExpressionRef<'a> {
+impl BinaryChain for PbesExpressionRef<'_> {
     type Op = PbesConnective;
 
     fn binary_operands(&self, op: PbesConnective) -> Option<(Self, Self)> {

@@ -87,7 +87,6 @@ mod inner {
 
     use merc_macros::merc_term;
     use merc_macros::merc_ignore;
-    use delegate::delegate;
 
     // These imports are used by the macro, but we cannot use the $crate trick since the macro is used
     // within the crate that defines these types.
@@ -103,7 +102,7 @@ mod inner {
 
     // Uses the Term trait to specify a predicate for terms that are data expressions
     #[merc_ignore]
-    fn is_data_expression<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+    fn is_data_expression<T: Term>(term: &T) -> bool {
       true
     }
 

@@ -15,7 +15,6 @@ use merc_aterm::ATermList;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermSend;
 use merc_aterm::ProtectedSend;
-use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_aterm::structural_cmp;
 use merc_data::DataExpression;

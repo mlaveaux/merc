@@ -265,7 +265,7 @@ pub struct ProtectedWriteGuard<'a, 'env, T: ?Sized> {
     protected_symbols: &'a RefCell<Vec<SymbolRef<'static>>>,
 }
 
-impl<'a, C: ?Sized> ProtectedWriteGuard<'a, '_, C> {
+impl<C: ?Sized> ProtectedWriteGuard<'_, '_, C> {
     /// Yields a term to insert into the container.
     ///
     /// # Safety
@@ -274,7 +274,7 @@ impl<'a, C: ?Sized> ProtectedWriteGuard<'a, '_, C> {
     /// the container. This is checked in debug mode, but not in release mode.
     /// If this invariant is violated, undefined behaviour may occur during
     /// garbage collection.
-    pub unsafe fn protect<'b, T: Term<'a, 'b>>(&self, term: &'b T) -> ATermRef<'static> {
+    pub unsafe fn protect<T: Term>(&self, term: &T) -> ATermRef<'static> {
         unsafe {
             // Store terms that are marked as protected to check if they are
             // actually in the container when the protection is dropped.
@@ -293,7 +293,7 @@ impl<'a, C: ?Sized> ProtectedWriteGuard<'a, '_, C> {
     ///
     /// The invariant to uphold is that the resulting symbol MUST be inserted
     /// into the container.
-    pub unsafe fn protect_symbol<'b, S: Symb<'a, 'b>>(&self, symbol: &'b S) -> SymbolRef<'static> {
+    pub unsafe fn protect_symbol<S: Symb>(&self, symbol: &S) -> SymbolRef<'static> {
         unsafe {
             // Store symbols that are marked as protected to check if they are
             // actually in the container when the protection is dropped.

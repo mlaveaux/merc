@@ -16,11 +16,11 @@ use crate::visit_data_expr;
 ///
 /// Occurrences of variables bound by a binder or a where clause also count, so such a term may
 /// be reported as not closed even though it is; that is conservative for the caching above.
-pub fn is_closed<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_closed<T: Term>(term: &T) -> bool {
     // Terms are maximally shared, so the same subterm is typically reachable along many paths.
     // Remembering the ones already seen keeps this linear in the size of the term graph rather
     // than the size of the tree it unfolds to.
-    let mut visited: AHashSet<DataExpressionRef<'a>> = AHashSet::new();
+    let mut visited: AHashSet<DataExpressionRef<'_>> = AHashSet::new();
 
     let variable: Option<()> = visit_data_expr(&DataExpressionRef::from(term.copy()), (), |expr, context| {
         if !visited.insert(expr.copy()) {
@@ -46,7 +46,7 @@ pub fn is_closed<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
 /// # Panics
 ///
 /// Panics if `occurs` is shorter than `variables`.
-pub fn mark_occurrences<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &[DataVariable], occurs: &mut [bool]) {
+pub fn mark_occurrences<T: Term>(term: &T, variables: &[DataVariable], occurs: &mut [bool]) {
     let occurs = &mut occurs[..variables.len()];
     if occurs.iter().all(|found| *found) {
         return;
@@ -77,7 +77,7 @@ pub fn mark_occurrences<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &[DataV
 /// Inserts every variable that occurs in `term` into `variables`.
 ///
 /// As for [is_closed], occurrences bound by a binder or a where clause inside `term` count too.
-pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut AHashSet<DataVariable>) {
+pub fn collect_variables<T: Term>(term: &T, variables: &mut AHashSet<DataVariable>) {
     // See is_closed for why keying on the term address is valid.
     let mut visited = AHashSet::new();
 

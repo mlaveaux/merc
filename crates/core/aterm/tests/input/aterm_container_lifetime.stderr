@@ -1,32 +1,32 @@
 error[E0597]: `container` does not live long enough
-  --> tests/input/aterm_container_lifetime.rs:18:20
+  --> tests/input/aterm_container_lifetime.rs:17:20
    |
- 8 |     let mut container: Protected<Vec<ATermRef<'static>>> = Protected::new(Vec::new());
+ 7 |     let mut container: Protected<Vec<ATermRef<'static>>> = Protected::new(Vec::new());
    |         ------------- binding `container` declared here
 ...
-17 |     let t: ATermRef<'static> = {
+16 |     let t: ATermRef<'static> = {
    |            ----------------- type annotation requires that `container` is borrowed for `'static`
-18 |         let read = container.read();
+17 |         let read = container.read();
    |                    ^^^^^^^^^ borrowed value does not live long enough
 ...
-26 | }
+25 | }
    | - `container` dropped here while still borrowed
 
 error[E0502]: cannot borrow `container` as mutable because it is also borrowed as immutable
-  --> tests/input/aterm_container_lifetime.rs:24:32
+  --> tests/input/aterm_container_lifetime.rs:23:32
    |
-17 |     let t: ATermRef<'static> = {
+16 |     let t: ATermRef<'static> = {
    |            ----------------- type annotation requires that `container` is borrowed for `'static`
-18 |         let read = container.read();
+17 |         let read = container.read();
    |                    --------- immutable borrow occurs here
 ...
-24 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
+23 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
 
 error: lifetime may not live long enough
-  --> tests/input/aterm_container_lifetime.rs:24:56
+  --> tests/input/aterm_container_lifetime.rs:23:56
    |
-24 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
+23 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
    |                                                 ------ ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                                 |    |
    |                                                 |    return type of closure is ATermRef<'2>

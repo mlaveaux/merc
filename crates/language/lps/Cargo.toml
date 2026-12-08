@@ -19,7 +19,6 @@ clap = ["merc_sabre/clap"]
 
 [dependencies]
 ahash.workspace = true
-delegate.workspace = true
 itertools.workspace = true
 log.workspace = true
 oxidd.workspace = true

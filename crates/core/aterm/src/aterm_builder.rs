@@ -8,7 +8,6 @@ use merc_utilities::debug_trace;
 use rustc_hash::FxHashMap;
 
 use crate::ATerm;
-use crate::Symb;
 use crate::Symbol;
 use crate::Term;
 use crate::storage::ThreadTermPool;

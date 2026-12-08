@@ -20,7 +20,6 @@ merc_utilities.workspace = true
 
 ahash.workspace = true
 
-delegate.workspace = true
 
 [lints]
 workspace = true

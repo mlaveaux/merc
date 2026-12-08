@@ -4,8 +4,6 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::marker::PhantomData;
 
-use delegate::delegate;
-
 use merc_unsafety::ProtectionIndex;
 use merc_unsafety::StablePointer;
 
@@ -17,22 +15,35 @@ use crate::storage::THREAD_TERM_POOL;
 /// The public interface for a function symbol. Can be used to write generic
 /// functions that accept both [Symbol] and [SymbolRef].
 ///
-/// See [crate::Term] for more information on how to use this trait with two lifetimes.
-pub trait Symb<'a, 'b> {
-    /// Obtain the symbol's name.
-    fn name(&'b self) -> &'a str;
-
-    /// Obtain the symbol's arity.
-    fn arity(&self) -> usize;
-
-    /// Create a copy of the symbol reference.
-    fn copy(&'b self) -> SymbolRef<'a>;
-
-    /// Returns a unique index for the symbol.
-    fn index(&self) -> usize;
+/// As for [crate::Term], an implementation only says how to borrow the symbol as a [SymbolRef];
+/// the other methods read the symbol through that borrow. [SymbolRef] has inherent methods of
+/// the same names whose results live as long as the symbol instead.
+pub trait Symb {
+    /// Returns the symbol as a [SymbolRef] that lives as long as this borrow.
+    fn borrow(&self) -> SymbolRef<'_>;
 
     /// Returns the underlying pool index of the symbol.
     fn shared(&self) -> &SymbolIndex;
+
+    /// Obtain the symbol's name.
+    fn name(&self) -> &str {
+        self.borrow().name()
+    }
+
+    /// Obtain the symbol's arity.
+    fn arity(&self) -> usize {
+        self.borrow().arity()
+    }
+
+    /// Returns the symbol as a [SymbolRef]; the same as [Symb::borrow].
+    fn copy(&self) -> SymbolRef<'_> {
+        self.borrow()
+    }
+
+    /// Returns a unique index for the symbol.
+    fn index(&self) -> usize {
+        self.shared().erased().as_ptr() as usize
+    }
 }
 
 /// An alias for the type that is used to reference into the [SharedSymbol] set.
@@ -77,7 +88,7 @@ impl<'a> SymbolRef<'a> {
 
 impl SymbolRef<'_> {
     /// Internal constructor to convert any `Symb` to a `SymbolRef`.
-    pub(crate) fn from_symbol<'a, 'b, S: Symb<'a, 'b>>(symbol: &'b S) -> Self {
+    pub(crate) fn from_symbol<S: Symb>(symbol: &S) -> Self {
         SymbolRef {
             // SAFETY: `symbol` keeps the index alive during this call.
             shared: unsafe { symbol.shared().copy() },
@@ -86,23 +97,31 @@ impl SymbolRef<'_> {
     }
 }
 
-impl<'a> Symb<'a, '_> for SymbolRef<'a> {
-    fn name(&self) -> &'a str {
+impl<'a> SymbolRef<'a> {
+    /// Obtain the symbol's name, which lives as long as the symbol.
+    pub fn name(&self) -> &'a str {
+        // SAFETY: the symbol, and thereby its name, is kept alive for `'a`.
         unsafe { std::mem::transmute(self.shared.deref().name()) }
     }
 
-    fn arity(&self) -> usize {
+    /// Obtain the symbol's arity.
+    pub fn arity(&self) -> usize {
         // SAFETY: `self` is a `SymbolRef<'a>`, so the symbol is kept alive for
         // `'a` and the pointee is valid to read.
         unsafe { SharedSymbol::arity_of(self.shared.erased()) }
     }
 
-    fn copy(&self) -> SymbolRef<'a> {
-        unsafe { SymbolRef::from_index(self.shared()) }
+    /// Returns a copy of this reference, which lives as long as the symbol rather than this
+    /// borrow.
+    pub fn copy(&self) -> SymbolRef<'a> {
+        // SAFETY: the copy has the same lifetime `'a` as `self`.
+        unsafe { SymbolRef::from_index(&self.shared) }
     }
+}
 
-    fn index(&self) -> usize {
-        self.shared.erased().as_ptr() as usize
+impl Symb for SymbolRef<'_> {
+    fn borrow(&self) -> SymbolRef<'_> {
+        self.copy()
     }
 
     fn shared(&self) -> &SymbolIndex {
@@ -203,30 +222,23 @@ impl Symbol {
     }
 }
 
-impl<'a> Symb<'a, '_> for &'a Symbol {
-    delegate! {
-        to self.symbol {
-            fn name(&self) -> &'a str;
-            fn arity(&self) -> usize;
-            fn copy(&self) -> SymbolRef<'a>;
-            fn index(&self) -> usize;
-            fn shared(&self) -> &SymbolIndex;
-        }
+impl<S: Symb + ?Sized> Symb for &S {
+    fn borrow(&self) -> SymbolRef<'_> {
+        (**self).borrow()
+    }
+
+    fn shared(&self) -> &SymbolIndex {
+        (**self).shared()
     }
 }
 
-impl<'a, 'b> Symb<'a, 'b> for Symbol
-where
-    'b: 'a,
-{
-    delegate! {
-        to self.symbol {
-            fn name(&self) -> &'a str;
-            fn arity(&self) -> usize;
-            fn copy(&self) -> SymbolRef<'a>;
-            fn index(&self) -> usize;
-            fn shared(&self) -> &SymbolIndex;
-        }
+impl Symb for Symbol {
+    fn borrow(&self) -> SymbolRef<'_> {
+        self.symbol.copy()
+    }
+
+    fn shared(&self) -> &SymbolIndex {
+        self.symbol.shared()
     }
 }
 

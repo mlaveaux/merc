@@ -3,8 +3,6 @@
 use std::hash::Hash;
 use std::mem::ManuallyDrop;
 
-use delegate::delegate;
-
 use merc_aterm::ATerm;
 use merc_aterm::ATermArgs;
 use merc_aterm::ATermIndex;
@@ -116,11 +114,11 @@ mod inner {
 pub(crate) use inner::*;
 
 /// Returns true iff the head symbol of `term` is that of a [Distribution].
-fn is_distribution<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+fn is_distribution<T: Term>(term: &T) -> bool {
     LPS_SYMBOLS.with(|symbols| term.get_head_symbol() == symbols.distribution.copy())
 }
 
 /// Returns true iff the head symbol of `term` is that of a [LinearProcessInit].
-fn is_linear_process_init<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+fn is_linear_process_init<T: Term>(term: &T) -> bool {
     LPS_SYMBOLS.with(|symbols| term.get_head_symbol() == symbols.initializer.copy())
 }

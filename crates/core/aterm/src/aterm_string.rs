@@ -6,19 +6,16 @@ use merc_utilities::MercError;
 use crate::ATermRead;
 use crate::ATermStreamable;
 use crate::ATermWrite;
-use crate::Symb;
 use crate::Term;
 
 /// Returns true if the term is a string term
-fn is_string_term<'a, 'b, T: Term<'a, 'b>>(t: &'b T) -> bool {
+fn is_string_term<T: Term>(t: &T) -> bool {
     t.get_head_symbol().arity() == 0
 }
 
 #[merc_derive_terms]
 mod inner {
     use std::fmt;
-
-    use delegate::delegate;
 
     use merc_macros::merc_ignore;
     use merc_macros::merc_term;

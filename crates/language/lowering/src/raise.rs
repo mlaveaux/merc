@@ -2,7 +2,6 @@ use std::fmt;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermList;
-use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::BinderType;
 use merc_data::ContainerSortKind;

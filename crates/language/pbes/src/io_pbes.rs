@@ -81,12 +81,12 @@ impl ATermStreamable for Pbes {
             let symbol = fixpoint(&next_term(reader, "fixpoint symbol")?)?;
             let variable = expect(
                 next_term(reader, "propositional variable")?,
-                |term| is_propositional_variable(term),
+                is_propositional_variable,
                 "propositional variable",
             )?;
             let formula = expect(
                 next_term(reader, "equation formula")?,
-                |term| is_pbes_expression(term),
+                is_pbes_expression,
                 "PBES expression",
             )?;
             equations.push(PbesEquation::new(symbol, variable, formula));
@@ -94,7 +94,7 @@ impl ATermStreamable for Pbes {
 
         let initial_state = expect(
             next_term(reader, "initial state")?,
-            |term| is_propositional_variable_instantiation(term),
+            is_propositional_variable_instantiation,
             "propositional variable instantiation",
         )?;
 

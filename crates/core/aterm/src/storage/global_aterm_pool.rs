@@ -152,9 +152,9 @@ impl GlobalTermPool {
     /// Create a term from a head symbol and an iterator over its arguments
     ///
     /// Crate-private: the returned pointer is unprotected, see [Self::create_int].
-    pub(crate) fn create_term_array<'a, 'b, 'c, S: Symb<'a, 'b>>(
+    pub(crate) fn create_term_array<'c, S: Symb>(
         &'c self,
-        symbol: &'b S,
+        symbol: &S,
         args: &'c [ATermRef<'c>],
     ) -> (StablePointer<SharedTerm>, bool) {
         self.terms.insert(symbol, args)
@@ -164,14 +164,10 @@ impl GlobalTermPool {
     /// from the given argument slice, without an intermediate `ATermRef` buffer.
     ///
     /// Crate-private: the returned pointer is unprotected, see [Self::create_int].
-    pub(crate) fn create_term_fixed<'a, 'b, 'c, 'd, S, T>(
-        &self,
-        symbol: &'b S,
-        args: &[T],
-    ) -> (StablePointer<SharedTerm>, bool)
+    pub(crate) fn create_term_fixed<S, T>(&self, symbol: &S, args: &[T]) -> (StablePointer<SharedTerm>, bool)
     where
-        S: Symb<'a, 'b>,
-        T: Term<'c, 'd>,
+        S: Symb,
+        T: Term,
     {
         self.terms.insert_fixed(symbol, args)
     }
@@ -180,13 +176,9 @@ impl GlobalTermPool {
     /// from an iterator over argument indices, see [Self::create_term_fixed].
     ///
     /// Crate-private: the returned pointer is unprotected, see [Self::create_int].
-    pub(crate) fn create_term_fixed_iter<'a, 'b, S, I>(
-        &self,
-        symbol: &'b S,
-        args: I,
-    ) -> (StablePointer<SharedTerm>, bool)
+    pub(crate) fn create_term_fixed_iter<S, I>(&self, symbol: &S, args: I) -> (StablePointer<SharedTerm>, bool)
     where
-        S: Symb<'a, 'b>,
+        S: Symb,
         I: Iterator<Item = ATermIndex>,
     {
         self.terms.insert_fixed_iter(symbol, args)
@@ -652,7 +644,6 @@ mod tests {
     use merc_utilities::random_test;
 
     use crate::ATerm;
-    use crate::Symb;
     use crate::Symbol;
     use crate::Term;
     use crate::random_term;

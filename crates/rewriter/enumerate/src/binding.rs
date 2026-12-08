@@ -7,7 +7,6 @@ use merc_aterm::Markable;
 use merc_aterm::Protected;
 use merc_aterm::ProtectedWriteGuard;
 use merc_aterm::SymbolRef;
-use merc_aterm::Term;
 use merc_aterm::Transmutable;
 use merc_aterm::storage::Marker;
 use merc_data::DataApplication;
@@ -165,7 +164,14 @@ impl BindingArena {
         let BindingStore { list, closed } = &mut **guard;
         for v in vars {
             let value = Self::lookup_bound(list, chain, &v.copy());
-            match Self::substitute(list, closed, arguments, chain, &value, &mut false) {
+            match Self::substitute(
+                list,
+                closed,
+                arguments,
+                chain,
+                &ATermRef::from(value.copy()),
+                &mut false,
+            ) {
                 // Values are stored in normal form, so an unchanged one is final.
                 None => out.push(value.protect()),
                 Some(substituted) => out.push(rewriter.rewrite(&substituted)),
@@ -196,12 +202,12 @@ impl BindingArena {
     /// protected store keeps alive until [`BindingArena::clear`]. A subterm
     /// with an unbound variable is not, and sets `free`: that variable may
     /// well be bound along another chain.
-    fn substitute<'g, 'b, T: Term<'g, 'b>>(
+    fn substitute<'g>(
         list: &ArenaList<Binding<'g>>,
         closed: &mut HashSet<ATermRef<'g>, RandomState>,
         arguments: &mut Vec<DataExpression>,
         chain: BindingChain,
-        term: &'b T,
+        term: &ATermRef<'g>,
         free: &mut bool,
     ) -> Option<DataExpression> {
         match DataExpressionRef::from(term.copy()).kind() {
@@ -211,7 +217,8 @@ impl BindingArena {
                     return None;
                 };
                 return Some(
-                    Self::substitute(list, closed, arguments, chain, &value, free).unwrap_or_else(|| value.protect()),
+                    Self::substitute(list, closed, arguments, chain, &ATermRef::from(value.copy()), free)
+                        .unwrap_or_else(|| value.protect()),
                 );
             }
             DataExpressionKind::Application(_) => {}
@@ -467,7 +474,14 @@ mod tests {
             let chain = BindingArena::extend(guard, chain, &y.copy(), &a.copy());
 
             let super::BindingStore { list, closed } = &mut **guard;
-            BindingArena::substitute(list, closed, &mut arena.arguments, chain, &v_value, &mut false)
+            BindingArena::substitute(
+                list,
+                closed,
+                &mut arena.arguments,
+                chain,
+                &merc_aterm::ATermRef::from(v_value.copy()),
+                &mut false,
+            )
         });
         let expected: DataExpression = DataApplication::with_args(&c, &[a, shared]).into();
         assert_eq!(substituted, Some(expected));

@@ -2,7 +2,6 @@ use std::cmp::Ordering;
 
 use crate::ATermIntRef;
 use crate::ATermRef;
-use crate::Symb;
 use crate::Term;
 use crate::is_int_term;
 
@@ -23,13 +22,13 @@ use crate::is_int_term;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct StructuralOrd<T>(pub T);
 
-impl<'a, 'b, T: Term<'a, 'b> + Eq> PartialOrd for StructuralOrd<T> {
+impl<T: Term + Eq> PartialOrd for StructuralOrd<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<'a, 'b, T: Term<'a, 'b> + Eq> Ord for StructuralOrd<T> {
+impl<T: Term + Eq> Ord for StructuralOrd<T> {
     fn cmp(&self, other: &Self) -> Ordering {
         structural_cmp(&self.0.borrow(), &other.0.borrow())
     }

@@ -1,5 +1,4 @@
 use merc_aterm::ATermString;
-use merc_aterm::Symb;
 use merc_aterm::Term;
 
 use crate::DataExpression;
@@ -22,7 +21,7 @@ pub fn no_value() -> ATermString {
 }
 
 /// Returns true iff `term` is the identifier string returned by [`no_value`].
-pub fn is_no_value<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_no_value<T: Term>(term: &T) -> bool {
     let symbol = term.get_head_symbol();
     symbol.arity() == 0 && symbol.name() == NO_VALUE_NAME
 }
@@ -34,7 +33,7 @@ pub fn undefined_real() -> DataExpression {
 }
 
 /// Returns true iff `term` is exactly the data expression returned by [`undefined_real`].
-pub fn is_undefined_real<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+pub fn is_undefined_real<T: Term>(term: &T) -> bool {
     let candidate = DataExpressionRef::from(term.copy());
     candidate.protect() == undefined_real()
 }
