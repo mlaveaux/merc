@@ -67,7 +67,7 @@ impl ATermStreamable for Pbes {
         let data_specification = Mcrl2DataSpecification::read(reader)?;
         let global_variables = reader
             .read_aterm_iter()?
-            .map(|term| expect(term?, |term| is_data_variable(term), "data variable"))
+            .map(|term| expect(term?, is_data_variable, "data variable"))
             .collect::<Result<Vec<_>, MercError>>()?;
 
         let count = next_term(reader, "number of equations")?;
