@@ -37,6 +37,7 @@ crates/language/syntax/tests/snapshot/*.mcf
 crates/language/syntax/tests/snapshot/*.txt
 crates/language/typecheck/tests/snapshot/*.mcrl2
 crates/language/process/tests/snapshot/*.mcrl2
+crates/language/linearisation/tests/snapshot/*.txt
 
 # Ignore temporary files created by CADP
 *.o
