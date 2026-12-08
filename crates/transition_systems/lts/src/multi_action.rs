@@ -281,8 +281,7 @@ mod inner {
         #[merc_ignore]
         pub fn new(actions: ATermList<MCRL2Action>, time: DataExpressionRef<'_>) -> Self {
             let args: &[ATermRef<'_>] = &[actions.copy(), time.into()];
-            let term =
-                MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.timed_multi_action, args).protect());
+            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.timed_multi_action, args));
             MCRL2TimedMultiAction { term }
         }
 
@@ -307,7 +306,7 @@ mod inner {
         #[merc_ignore]
         pub fn new(label: MCRL2ActionLabelRef<'_>, arguments: ATermList<DataExpression>) -> Self {
             let args: &[ATermRef<'_>] = &[label.into(), arguments.copy()];
-            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.action, args).protect());
+            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.action, args));
             MCRL2Action { term }
         }
 
@@ -332,7 +331,7 @@ mod inner {
         #[merc_ignore]
         pub fn new(name: ATermStringRef<'_>, sorts: ATermList<SortExpression>) -> Self {
             let args: &[ATermRef<'_>] = &[name.into(), sorts.copy()];
-            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.action_label, args).protect());
+            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.action_label, args));
             MCRL2ActionLabel { term }
         }
 

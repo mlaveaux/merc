@@ -25,7 +25,7 @@ use rand::RngExt;
 #[test]
 fn test_apply_identity_keeps_int_terms() {
     let int: ATerm = ATermInt::new(42).into();
-    let t = ATerm::with_args(&Symbol::new("f_builder_test", 1), &[int.copy()]).protect();
+    let t = ATerm::with_args(&Symbol::new("f_builder_test", 1), &[int.copy()]);
 
     let result = THREAD_TERM_POOL.with(|tp| apply(tp, &t, &|_: &ThreadTermPool, _: &ATerm| None));
 
@@ -44,7 +44,7 @@ fn test_builder_usable_after_error() {
 
         let a = ATerm::constant(&Symbol::new("a_builder_test", 0));
         let b = ATerm::constant(&Symbol::new("b_builder_test", 0));
-        let f_ab = ATerm::with_args(&Symbol::new("f_builder_test", 2), &[a.copy(), b.copy()]).protect();
+        let f_ab = ATerm::with_args(&Symbol::new("f_builder_test", 2), &[a.copy(), b.copy()]);
 
         // The first evaluation fails when it reaches subterm `a`.
         let result = builder.evaluate(

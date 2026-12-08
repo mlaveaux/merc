@@ -99,7 +99,7 @@ fn balanced_tree(node: &Symbol, values: &[usize]) -> ATerm {
     }
 
     let (left, right) = values.split_at(values.len().div_ceil(2));
-    ATerm::with_args(node, &[balanced_tree(node, left), balanced_tree(node, right)]).protect()
+    ATerm::with_args(node, &[balanced_tree(node, left), balanced_tree(node, right)])
 }
 
 /// The state labels of a generated LTS, one term for every state.

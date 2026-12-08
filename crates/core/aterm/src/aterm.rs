@@ -4,13 +4,11 @@ use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use delegate::delegate;
 
-use merc_sharedmutex::RecursiveLockReadGuard;
 use merc_unsafety::ProtectionIndex;
 use merc_unsafety::ProtectionSet;
 use merc_unsafety::StablePointer;
@@ -22,12 +20,11 @@ use crate::ATermList;
 use crate::Markable;
 use crate::Symb;
 use crate::SymbolRef;
-use crate::Transmutable;
 use crate::is_empty_list_term;
 use crate::is_int_term;
 use crate::is_list_term;
-use crate::storage::GlobalTermPool;
 use crate::storage::Marker;
+use crate::storage::PoolReadGuard;
 use crate::storage::SharedTerm;
 use crate::storage::THREAD_TERM_POOL;
 
@@ -260,11 +257,8 @@ pub struct ATerm {
 
 impl ATerm {
     /// Creates a new term with the given symbol and arguments.
-    pub fn with_args<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(
-        symbol: &'b S,
-        args: &'b [T],
-    ) -> Return<ATermRef<'static>> {
-        THREAD_TERM_POOL.with(|tp| tp.create_term(symbol, args))
+    pub fn with_args<'a, 'b, S: Symb<'a, 'b>, T: Term<'a, 'b>>(symbol: &'b S, args: &'b [T]) -> ATerm {
+        THREAD_TERM_POOL.with(|tp| tp.create_term_protected(symbol, args))
     }
 
     /// Creates a new term with the given symbol and an iterator over the arguments.
@@ -332,13 +326,7 @@ impl ATerm {
         // `self.root`; from then on the protection set keeps the term alive
         // until this `ATerm` unprotects it.
         let index = unsafe { value.shared().copy() };
-        // Move the guard out of `value` without running `Return::drop`, since we release the
-        // guard ourselves inside the `THREAD_TERM_POOL.with` closure below.
-        let mut value = ManuallyDrop::new(value);
-        // SAFETY: `value` is wrapped in `ManuallyDrop`, so `guard` (and `term`) are not dropped
-        // or read again after this move.
-        let guard = unsafe { ManuallyDrop::take(&mut value.guard) };
-        THREAD_TERM_POOL.with(|tp| tp.replace(guard, self.root, unsafe { index.copy() }));
+        THREAD_TERM_POOL.with(|tp| tp.replace(&value.guard, self.root, unsafe { index.copy() }));
 
         // Set the term itself.
         self.shared = index;
@@ -592,63 +580,17 @@ where
 /// This is a wrapper around a term that indicates it is being returned from a
 /// function.
 ///
-/// The resulting term can have a lifetime tied to the thread-local term pool.
+/// The term is not protected: a read guard on the term pool keeps it alive, and blocks
+/// garbage collection, until the `Return` is dropped.
 pub struct Return<T> {
     term: T,
-
-    /// The recursive read guard borrows from the [`RecursiveLock`](merc_sharedmutex::RecursiveLock) owned by this thread's
-    /// [crate::storage::ThreadTermPool]. It is wrapped in [ManuallyDrop] so that its own
-    /// [Drop] (which dereferences that lock) never runs implicitly; instead [Return::drop]
-    /// releases it through [THREAD_TERM_POOL], which panics if the thread-local pool is already
-    /// gone rather than dereferencing a dangling lock.
-    guard: ManuallyDrop<RecursiveLockReadGuard<'static, GlobalTermPool>>,
+    guard: PoolReadGuard,
 }
 
 impl<T> Return<T> {
     /// Creates a new return value wrapping the given term.
-    pub(crate) fn new(guard: RecursiveLockReadGuard<'static, GlobalTermPool>, term: T) -> Self {
-        Return {
-            term,
-            guard: ManuallyDrop::new(guard),
-        }
-    }
-
-    /// Casts the inner term to another type, while keeping the same guard.
-    pub fn cast<U>(self) -> Return<U>
-    where
-        T: Into<U>,
-    {
-        // Move the guard out without running `Self::drop`, then hand it to the new `Return`.
-        let mut this = ManuallyDrop::new(self);
-        // SAFETY: `this` is wrapped in `ManuallyDrop`, so `guard` is not read or dropped again.
-        let guard = unsafe { ManuallyDrop::take(&mut this.guard) };
-        // SAFETY: `term` is likewise not dropped or read again after this move.
-        let term = unsafe { std::ptr::read(&this.term) };
-        Return {
-            term: term.into(),
-            guard: ManuallyDrop::new(guard),
-        }
-    }
-}
-
-impl<T> Drop for Return<T> {
-    fn drop(&mut self) {
-        // Release the guard through the thread-local pool. If the thread-local pool has already
-        // been destroyed, `with` panics before we ever touch the guard, so we never dereference
-        // the dangling `RecursiveLock` it borrows from. This turns a would-be use-after-free
-        // into a deterministic panic.
-        THREAD_TERM_POOL.with(|_| {
-            // SAFETY: `guard` is never used again after this `Return` is dropped.
-            unsafe { ManuallyDrop::drop(&mut self.guard) };
-        });
-    }
-}
-
-impl<T: Transmutable> Return<T> {
-    /// Maps the inner term to another type, while keeping the same guard.
-    pub fn inner(&self) -> &T::Target<'_> {
-        // SAFETY: The returned lifetime is bound to the borrow of `self` by the signature.
-        unsafe { self.term.transmute_lifetime() }
+    pub(crate) fn new(guard: PoolReadGuard, term: T) -> Self {
+        Return { term, guard }
     }
 }
 
@@ -849,7 +791,7 @@ mod tests {
         let f = Symbol::new("f", 1);
         let mut t = ATerm::constant(&Symbol::new("a", 0));
         for _ in 0..300_000 {
-            t = ATerm::with_args(&f, &[t]).protect();
+            t = ATerm::with_args(&f, &[t]);
         }
 
         let text = format!("{t:?}");

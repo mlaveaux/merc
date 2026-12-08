@@ -57,7 +57,7 @@ pub(crate) fn random_term<R: Rng>(
         }
 
         let symbol = Symbol::new(symbol, *arity);
-        let term = ATerm::with_args(&symbol, &arguments).protect();
+        let term = ATerm::with_args(&symbol, &arguments);
 
         // Make this term available as another subterm that can be used.
         subterms.insert(term.clone());

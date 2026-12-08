@@ -26,5 +26,6 @@ pub(crate) use symbol_pool::*;
 pub use global_aterm_pool::Marker;
 pub use shared_term::SharedTerm;
 pub use symbol_pool::SharedSymbol;
+pub(crate) use thread_aterm_pool::PoolReadGuard;
 pub use thread_aterm_pool::THREAD_TERM_POOL;
 pub use thread_aterm_pool::ThreadTermPool;

@@ -359,7 +359,7 @@ mod tests {
     fn test_shared_term_header_access() {
         let a = ATerm::constant(&Symbol::new("a", 0));
         let b = ATerm::constant(&Symbol::new("b", 0));
-        let term = ATerm::with_args(&Symbol::new("f", 2), &[a.copy(), b.copy()]).protect();
+        let term = ATerm::with_args(&Symbol::new("f", 2), &[a.copy(), b.copy()]);
 
         let ptr = term.shared().erased();
         let shared = unsafe { term.shared().deref() };
