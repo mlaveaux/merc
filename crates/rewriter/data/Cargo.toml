@@ -12,6 +12,51 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+# Settings for translating the data expressions to Lean with Aeneas, read by
+# `charon cargo --preset=aeneas`. Only `data_expression` and the code that `merc_derive_terms`
+# generates for it are translated. The term library, the thread-local symbol tables and the
+# functions that use them, and the functions Aeneas cannot handle (closures in returned
+# iterators, `Iterator::cloned`, function pointers) are kept opaque; they become axioms on the
+# Lean side.
+[package.metadata.charon]
+start_from = ["crate::data_expression"]
+opaque = [
+    "merc_aterm",
+    "merc_utilities",
+    "log",
+    "itertools",
+    "std::thread::local",
+    "{impl core::fmt::Debug for _}",
+    "{impl core::fmt::Display for _}",
+    # Marking for garbage collection mutates the opaque marker.
+    "{impl merc_aterm::markable::Markable for _}::mark",
+    # These use the thread-local symbol tables.
+    "crate::data_terms",
+    "crate::booleans",
+    "crate::standard_sorts",
+    "crate::data_expression::data_argument_skip_count",
+    "crate::data_expression::to_untyped_data_expression",
+    # Methods of inherent impls cannot be named by their impl, so these match by method name.
+    "crate::data_expression::_::kind",
+    "crate::data_expression::_::data_arguments",
+    "crate::data_expression::inner::_::kind",
+    "crate::data_expression::inner::_::new",
+    "crate::data_expression::inner::_::with_args",
+    "crate::data_expression::inner::_::with_iter",
+    "crate::data_expression::inner::_::with_sort",
+    "crate::data_expression::inner::_::binder_type",
+    "crate::data_expression::inner::_::data_arguments",
+    "crate::sort_terms::inner::_::new",
+    "crate::sort_terms::inner::_::with_iter",
+]
+# `Transmutable` has a generic associated type, which Aeneas does not support.
+exclude = [
+    "merc_aterm::transmutable",
+    "merc_aterm::protected",
+    "{impl merc_aterm::transmutable::Transmutable for _}",
+    "std::sys::thread_local",
+]
+
 [dependencies]
 merc_aterm.workspace = true
 merc_macros.workspace = true
