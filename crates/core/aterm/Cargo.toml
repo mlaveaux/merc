@@ -34,10 +34,8 @@ opaque = [
     "crate::aterm::{impl core::fmt::Display for _}",
     "crate::aterm::{impl core::ops::drop::Drop for _}",
     "crate::aterm::{impl crate::markable::Markable for _}::mark",
-    "crate::aterm::{impl crate::aterm::Term for crate::aterm::ATermRef}::arg",
-    "crate::aterm::{impl crate::aterm::Term for crate::aterm::ATermRef}::protect",
-    "crate::aterm::{impl crate::aterm::Term for crate::aterm::ATermRef}::get_head_symbol",
-    "crate::aterm::{impl crate::aterm::Term for crate::aterm::ATermRef}::index",
+    # The provided `index` casts a pointer to an integer.
+    "crate::aterm::Term::index",
     # Methods of inherent impls cannot be named by their impl, so these match by method name.
     "crate::aterm::_::from_index",
     "crate::aterm::_::with_args",
@@ -48,6 +46,10 @@ opaque = [
     "crate::aterm::_::from_string",
     "crate::aterm::_::replace",
     "crate::aterm::_::from",
+    "crate::aterm::_::arg",
+    "crate::aterm::_::protect",
+    "crate::aterm::_::get_head_symbol",
+    "crate::symbol::Symb::index",
 ]
 # `Transmutable` has a generic associated type, which Aeneas does not support.
 exclude = ["crate::transmutable"]
