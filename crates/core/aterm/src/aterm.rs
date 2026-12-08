@@ -245,7 +245,9 @@ impl fmt::Debug for ATermRef<'_> {
 /// instead, because exiting the thread cleans up the protection sets
 /// regardless.
 pub struct ATerm {
-    term: ATermRef<'static>,
+    /// The index of the term in the pool; [ATerm::get] turns it into an [ATermRef] that lives as
+    /// long as the borrow of `self`.
+    shared: ATermIndex,
 
     /// The root of the term in the protection set
     root: ProtectionIndex,
@@ -308,7 +310,9 @@ impl ATerm {
 
     /// Returns the term as a borrowed [ATermRef].
     pub fn get(&self) -> ATermRef<'_> {
-        self.term.copy()
+        // SAFETY: the protection set entry `self.root` keeps the term alive while `self` lives,
+        // and `self` cannot be dropped or replaced while it is borrowed.
+        unsafe { ATermRef::from_index(&self.shared) }
     }
 
     /// Returns the root of the term
@@ -337,15 +341,17 @@ impl ATerm {
         THREAD_TERM_POOL.with(|tp| tp.replace(guard, self.root, unsafe { index.copy() }));
 
         // Set the term itself.
-        self.term = unsafe { ATermRef::from_index(&index) };
+        self.shared = index;
     }
 
     /// Creates a new term from the given reference and protection set root
     /// entry.
     pub(crate) fn from_index(term: &ATermIndex, root: ProtectionIndex) -> ATerm {
+        // SAFETY: the caller has just registered `term` in the protection set under `root`,
+        // which keeps it alive until this `ATerm` is dropped.
         unsafe {
             ATerm {
-                term: ATermRef::from_index(term),
+                shared: term.copy(),
                 root,
                 _marker: PhantomData,
             }
@@ -358,27 +364,33 @@ where
     'b: 'a,
 {
     delegate! {
-        to self.term {
+        to self.get() {
             fn protect(&self) -> ATerm;
-            fn arg(&self, index: usize) -> ATermRef<'a>;
-            fn arguments(&self) -> ATermArgs<'a>;
-            fn copy(&self) -> ATermRef<'a>;
-            fn borrow(&self) -> ATermRef<'_>;
-            fn get_head_symbol(&self) -> SymbolRef<'a>;
-            fn iter(&self) -> TermIterator<'a>;
+            fn arg(&'b self, index: usize) -> ATermRef<'a>;
+            fn arguments(&'b self) -> ATermArgs<'a>;
+            fn copy(&'b self) -> ATermRef<'a>;
+            fn get_head_symbol(&'b self) -> SymbolRef<'a>;
+            fn iter(&'b self) -> TermIterator<'a>;
             fn index(&self) -> usize;
-            fn shared(&self) -> &ATermIndex;
         }
+    }
+
+    fn borrow(&self) -> ATermRef<'_> {
+        self.get()
+    }
+
+    fn shared(&self) -> &ATermIndex {
+        &self.shared
     }
 }
 
 impl Markable for ATerm {
     fn mark(&self, marker: &mut Marker) {
-        marker.mark(&self.term);
+        marker.mark(&self.get());
     }
 
     fn contains_term(&self, term: &ATermRef<'_>) -> bool {
-        *term == self.term
+        *term == self.get()
     }
 
     fn contains_symbol(&self, symbol: &SymbolRef<'_>) -> bool {
@@ -416,13 +428,13 @@ impl fmt::Debug for ATerm {
 
 impl Hash for ATerm {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.term.hash(state)
+        self.get().hash(state)
     }
 }
 
 impl PartialEq for ATerm {
     fn eq(&self, other: &Self) -> bool {
-        self.term.eq(&other.term)
+        self.get().eq(&other.get())
     }
 }
 
@@ -434,7 +446,7 @@ impl PartialOrd for ATerm {
 
 impl Ord for ATerm {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.term.cmp(&other.term)
+        self.get().cmp(&other.get())
     }
 }
 
@@ -444,7 +456,9 @@ impl Eq for ATerm {}
 ///
 /// Keeps a reference to the protection set it registered with, so it can unregister itself on drop.
 pub struct ATermSend {
-    term: ATermRef<'static>,
+    /// The index of the term in the pool; `get` turns it into an [ATermRef] that lives as long
+    /// as the borrow of `self`.
+    shared: ATermIndex,
 
     /// The root of the term in the protection set
     root: ProtectionIndex,
@@ -463,7 +477,6 @@ impl ATermSend {
         // thread, and keep track of the root index to properly unprotect it on
         // drop.
         let protection_set = THREAD_TERM_POOL.with(|tp| tp.send_term_protection_set().clone());
-        let term_ref: ATermRef<'static> = unsafe { ATermRef::from_index(&term.term.shared) };
         // SAFETY: `term` keeps the index alive during this call, and inserting
         // the copy into the send-term protection set makes it a GC root until
         // the `ATermSend` is dropped.
@@ -473,10 +486,19 @@ impl ATermSend {
             .protect(unsafe { term.shared().copy() });
 
         Self {
-            term: term_ref,
+            // SAFETY: as above, the send-term protection set keeps the term alive until the
+            // `ATermSend` is dropped.
+            shared: unsafe { term.shared().copy() },
             root,
             protection_set,
         }
+    }
+
+    /// Returns the term as a borrowed [ATermRef].
+    fn get(&self) -> ATermRef<'_> {
+        // SAFETY: the entry `self.root` in the send-term protection set keeps the term alive
+        // while `self` lives.
+        unsafe { ATermRef::from_index(&self.shared) }
     }
 }
 
@@ -501,14 +523,15 @@ impl Clone for ATermSend {
         // SAFETY: `self` keeps the term protected during this call, so the index stays valid, and
         // inserting the copy into the send-term protection set makes it a GC root until the clone
         // is dropped.
-        let term: ATermRef<'static> = unsafe { ATermRef::from_index(self.term.shared()) };
         let root = protection_set
             .lock()
             .expect("Lock poisoned!")
-            .protect(unsafe { self.term.shared().copy() });
+            .protect(unsafe { self.shared.copy() });
 
         Self {
-            term,
+            // SAFETY: as above, the send-term protection set keeps the term alive until the clone
+            // is dropped.
+            shared: unsafe { self.shared.copy() },
             root,
             protection_set,
         }
@@ -517,13 +540,13 @@ impl Clone for ATermSend {
 
 impl Hash for ATermSend {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.term.hash(state)
+        self.get().hash(state)
     }
 }
 
 impl PartialEq for ATermSend {
     fn eq(&self, other: &Self) -> bool {
-        self.term.eq(&other.term)
+        self.get().eq(&other.get())
     }
 }
 
@@ -537,7 +560,7 @@ impl PartialOrd for ATermSend {
 
 impl Ord for ATermSend {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.term.cmp(&other.term)
+        self.get().cmp(&other.get())
     }
 }
 
@@ -546,17 +569,23 @@ where
     'b: 'a,
 {
     delegate! {
-        to self.term {
+        to self.get() {
             fn protect(&self) -> ATerm;
-            fn arg(&self, index: usize) -> ATermRef<'a>;
-            fn arguments(&self) -> ATermArgs<'a>;
-            fn copy(&self) -> ATermRef<'a>;
-            fn borrow(&self) -> ATermRef<'_>;
-            fn get_head_symbol(&self) -> SymbolRef<'a>;
-            fn iter(&self) -> TermIterator<'a>;
+            fn arg(&'b self, index: usize) -> ATermRef<'a>;
+            fn arguments(&'b self) -> ATermArgs<'a>;
+            fn copy(&'b self) -> ATermRef<'a>;
+            fn get_head_symbol(&'b self) -> SymbolRef<'a>;
+            fn iter(&'b self) -> TermIterator<'a>;
             fn index(&self) -> usize;
-            fn shared(&self) -> &ATermIndex;
         }
+    }
+
+    fn borrow(&self) -> ATermRef<'_> {
+        self.get()
+    }
+
+    fn shared(&self) -> &ATermIndex {
+        &self.shared
     }
 }
 
@@ -650,7 +679,7 @@ pub struct ATermArgs<'a> {
 }
 
 impl<'a> ATermArgs<'a> {
-    pub fn empty() -> ATermArgs<'static> {
+    pub fn empty() -> ATermArgs<'a> {
         ATermArgs {
             term: None,
             arity: 0,
@@ -677,12 +706,10 @@ impl<'a> Iterator for ATermArgs<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.index < self.arity {
-            let res = Some(
-                self.term
-                    .as_ref()
-                    .expect("The term is present while index < arity")
-                    .arg(self.index),
-            );
+            let res = match &self.term {
+                Some(term) => Some(term.arg(self.index)),
+                None => unreachable!("The term is present while index < arity"),
+            };
 
             self.index += 1;
             res
@@ -702,12 +729,10 @@ impl<'a> Iterator for ATermArgs<'a> {
 impl DoubleEndedIterator for ATermArgs<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.index < self.arity {
-            let res = Some(
-                self.term
-                    .as_ref()
-                    .expect("The term is present while index < arity")
-                    .arg(self.arity - 1),
-            );
+            let res = match &self.term {
+                Some(term) => Some(term.arg(self.arity - 1)),
+                None => unreachable!("The term is present while index < arity"),
+            };
 
             self.arity -= 1;
             res
