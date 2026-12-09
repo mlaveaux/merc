@@ -129,8 +129,10 @@ mod cli {
     #[derive(clap::Args, Debug)]
     pub struct ReorderArgs {
         /// Reorder the parameters before exploring: 'mince' runs the MINCE algorithm, which requires
-        /// the KaHyPar tool, or an explicit order can be given as a whitespace separated string of
-        /// numbers. The reachable states are unaffected, only the size of the decision diagrams.
+        /// the KaHyPar tool, 'structural' derives the order (and the order of the transition groups)
+        /// from the guards of the summands where the input supports it, or an explicit order can be
+        /// given as a whitespace separated string of numbers. The reachable states are unaffected,
+        /// only the size of the decision diagrams.
         #[arg(long, default_value_t = Order::None, value_parser = parse_order)]
         reorder: Order,
 

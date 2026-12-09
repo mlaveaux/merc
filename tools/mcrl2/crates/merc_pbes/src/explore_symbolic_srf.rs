@@ -1,15 +1,24 @@
 use log::debug;
+use mcrl2::ConjunctShape;
 use mcrl2::DataRewriter;
 use mcrl2::SrfPbes;
+use mcrl2::constant_assignments;
+use mcrl2::guard_conjuncts;
+use merc_explore::LPS;
+use merc_explore::Summand;
 use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::Value;
 
 use merc_symbolic::ExplorationStrategy;
+use merc_symbolic::GuardConjunct;
+use merc_symbolic::GuardTest;
 use merc_symbolic::ReachabilityOptions;
+use merc_symbolic::SummandStructure;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLps;
 use merc_symbolic::SymbolicLpsOptions;
+use merc_symbolic::VariableOrder;
 use merc_symbolic::reachability_with_options;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
@@ -72,7 +81,11 @@ pub fn explore_pbes_symbolic_game(
          call `SrfPbes::unify_parameters` on it first"
     );
     let lps = PbesSrfLps::new(srf_pbes, rewriter)?;
-    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
+    let mut encoding = encoding.clone();
+    if encoding.order == VariableOrder::Structural && encoding.structure.is_none() {
+        encoding.structure = Some(srf_structure(&lps));
+    }
+    let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;
     debug!("{symbolic:?}");
 
     // `with_options` wraps the LPS in a `PermutedLps` to realise `--reorder`, so the equation
@@ -130,4 +143,62 @@ pub fn explore_pbes_symbolic(
     timing: &Timing,
 ) -> Result<LDDFunction, MercError> {
     Ok(explore_pbes_symbolic_game(storage, srf_pbes, rewriter, encoding, strategy, cached, false, timing)?.vertices)
+}
+
+/// Returns the structure of the summands of `lps` for [`VariableOrder::Structural`], over the
+/// positions of its state vector: position 0 is the equation index, which every summand tests and
+/// assigns its target equation, and position `k + 1` is parameter `k`.
+fn srf_structure(lps: &PbesSrfLps) -> Vec<SummandStructure> {
+    let context = lps.analysis_context();
+    let parameters = lps.parameters();
+
+    lps.summands()
+        .iter()
+        .map(|summand| {
+            let mut conjuncts = vec![GuardConjunct {
+                positions: vec![0],
+                test: GuardTest::Equals {
+                    position: 0,
+                    value: summand.equation_index(),
+                },
+            }];
+            for (positions, shape) in guard_conjuncts(summand.condition(), &parameters, &context) {
+                let test = match shape {
+                    ConjunctShape::Equals(index, value) => GuardTest::Equals {
+                        position: index + 1,
+                        value: lps.intern_normal_form(&context, &value.copy().into()),
+                    },
+                    ConjunctShape::Holds(index, value) => GuardTest::Holds {
+                        position: index + 1,
+                        value,
+                    },
+                    ConjunctShape::Other => GuardTest::Other,
+                };
+                conjuncts.push(GuardConjunct {
+                    positions: positions.into_iter().map(|index| index + 1).collect(),
+                    test,
+                });
+            }
+
+            // The equation index is always assigned a closed value, the target equation.
+            let writes_equation = summand
+                .effect()
+                .positions()
+                .is_some_and(|positions| positions.contains(&0));
+            let constant_writes = writes_equation
+                .then_some(0)
+                .into_iter()
+                .chain(
+                    constant_assignments(summand.write_assignments(), &parameters, &context)
+                        .into_iter()
+                        .map(|index| index + 1),
+                )
+                .collect();
+
+            SummandStructure {
+                conjuncts,
+                constant_writes,
+            }
+        })
+        .collect()
 }

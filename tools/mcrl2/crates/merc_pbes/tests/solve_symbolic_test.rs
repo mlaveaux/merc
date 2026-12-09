@@ -6,6 +6,7 @@ use merc_symbolic::ExplorationStrategy as SymbolicExplorationStrategy;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::SymbolicLpsOptions;
+use merc_symbolic::VariableOrder;
 use merc_utilities::Timing;
 use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
@@ -36,7 +37,8 @@ fn unified_symbolic_srf(pbes: &Pbes) -> SrfPbes {
 }
 
 /// Solves `pbes` both explicitly (SRF exploration + Zielonka) and symbolically (LDD reachability +
-/// the symbolic Zielonka solver), and asserts the initial vertex has the same winner in both.
+/// the symbolic Zielonka solver), and asserts the initial vertex has the same winner in both, under
+/// the default and the structural variable order.
 fn assert_symbolic_matches_explicit(pbes: &Pbes) {
     // Normalise to positive normal form so the SRF converter accepts it.
     let mut pbes = pbes.clone();
@@ -63,34 +65,39 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
         Player::Odd
     };
 
-    let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-    let input_spec = unified_symbolic_srf(pbes);
-    let rewriter = DataRewriter::new(&input_spec.data_specification(), RewriteStrategy::default())
-        .expect("the rewriter should be built");
-    let symbolic = explore_pbes_symbolic_game(
-        &storage,
-        input_spec,
-        rewriter,
-        &SymbolicLpsOptions::default(),
-        SymbolicExplorationStrategy::default(),
-        false,
-        true,
-        &Timing::new(),
-    )
-    .expect("symbolic exploration failed");
+    for order in [VariableOrder::None, VariableOrder::Structural] {
+        let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+        let input_spec = unified_symbolic_srf(pbes);
+        let rewriter = DataRewriter::new(&input_spec.data_specification(), RewriteStrategy::default())
+            .expect("the rewriter should be built");
+        let symbolic = explore_pbes_symbolic_game(
+            &storage,
+            input_spec,
+            rewriter,
+            &SymbolicLpsOptions {
+                order: order.clone(),
+                ..SymbolicLpsOptions::default()
+            },
+            SymbolicExplorationStrategy::default(),
+            false,
+            true,
+            &Timing::new(),
+        )
+        .expect("symbolic exploration failed");
 
-    let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
+        let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
 
-    // Force a full solve (no early termination).
-    let (symbolic_winner, symbolic_solution) = solve_symbolic_zielonka(&epg, false).expect("symbolic solve failed");
+        // Force a full solve (no early termination).
+        let (symbolic_winner, symbolic_solution) = solve_symbolic_zielonka(&epg, false).expect("symbolic solve failed");
 
-    assert_eq!(
-        explicit_winner, symbolic_winner,
-        "explicit and symbolic solvers disagree on the initial vertex's winner"
-    );
+        assert_eq!(
+            explicit_winner, symbolic_winner,
+            "explicit and symbolic solvers disagree on the initial vertex's winner under {order:?}"
+        );
 
-    verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &symbolic_solution)
-        .expect("native strategy certification failed");
+        verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &symbolic_solution)
+            .expect("native strategy certification failed");
+    }
 }
 
 fn assert_symbolic_matches_explicit_from_text(text: &str) {

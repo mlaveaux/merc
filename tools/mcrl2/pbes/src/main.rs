@@ -342,6 +342,7 @@ impl SymbolicExploreArgs {
         Ok(SymbolicLpsOptions {
             grouping: self.groups.clone(),
             order: self.reorder.variable_order()?,
+            ..SymbolicLpsOptions::default()
         })
     }
 }

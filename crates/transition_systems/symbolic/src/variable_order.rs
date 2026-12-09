@@ -44,6 +44,11 @@ pub enum VariableOrder {
 
     /// An explicit permutation, e.g. `1 3 2 0 4`.
     Explicit(Vec<usize>),
+
+    /// Derived from the read/write patterns and the guards of the summands by
+    /// [`crate::StructuralOrder`], which also orders the transition groups. Requires
+    /// [`crate::SymbolicLpsOptions::structure`].
+    Structural,
 }
 
 impl VariableOrder {
@@ -88,6 +93,10 @@ impl VariableOrder {
                 order
             }
             VariableOrder::Explicit(order) => order.clone(),
+            VariableOrder::Structural => {
+                return Err("the structural variable order needs the structure of the summands, which this input does not provide"
+                    .into());
+            }
         };
 
         validate_permutation(&order, num_positions)?;
@@ -113,6 +122,9 @@ pub enum Order {
 
     /// An explicit order given as a whitespace separated string of numbers.
     Explicit(Vec<usize>),
+
+    /// The order derived from the structure of the summands, see [`VariableOrder::Structural`].
+    Structural,
 }
 
 impl Order {
@@ -134,6 +146,7 @@ impl Order {
             }
             Order::WES => Ok(VariableOrder::WES),
             Order::Explicit(order) => Ok(VariableOrder::Explicit(order.clone())),
+            Order::Structural => Ok(VariableOrder::Structural),
         }
     }
 }
@@ -144,6 +157,7 @@ impl fmt::Display for Order {
             Self::None => write!(f, "none"),
             Self::Mince => write!(f, "MINCE"),
             Self::WES => write!(f, "WES(1)"),
+            Self::Structural => write!(f, "structural"),
             Self::Explicit(order) => {
                 for (i, index) in order.iter().enumerate() {
                     if i > 0 {
@@ -164,6 +178,7 @@ pub fn parse_order(s: &str) -> Result<Order, String> {
     match s.to_lowercase().as_str() {
         "none" => Ok(Order::None),
         "mince" => Ok(Order::Mince),
+        "structural" => Ok(Order::Structural),
         _ => {
             // Parse the permutation
             let permutation = s

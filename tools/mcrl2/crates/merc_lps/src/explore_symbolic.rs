@@ -5,21 +5,30 @@ use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
 
 use mcrl2::ATerm as Mcrl2ATerm;
+use mcrl2::ConjunctShape;
 use mcrl2::DataRewriter;
+use mcrl2::LearnSuccessorsContext;
 use mcrl2::LinearProcessSpecification;
+use mcrl2::constant_assignments;
+use mcrl2::guard_conjuncts;
 use mcrl2::mcrl2_aterm_to_merc;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
+use merc_explore::LPS;
 use merc_lts::LtsAction;
 use merc_lts::LtsMultiAction;
+use merc_symbolic::GuardConjunct;
+use merc_symbolic::GuardTest;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::ReachabilityResult;
 use merc_symbolic::SummandGroup;
+use merc_symbolic::SummandStructure;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLps;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::SymbolicLts;
 use merc_symbolic::TransitionGroup;
+use merc_symbolic::VariableOrder;
 use merc_symbolic::reachability_with_callback;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
@@ -56,7 +65,8 @@ pub fn explore_lps_symbolic<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
     on_iteration: F,
 ) -> Result<ReachabilityResult, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps, rewriter)?;
-    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
+    let encoding = with_structure(&lps, encoding);
+    let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;
     debug!("{symbolic:?}");
 
     reachability_with_callback(storage, &symbolic, options, timing, on_iteration)
@@ -86,7 +96,8 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
     on_iteration: F,
 ) -> Result<ExploredSymbolicLts, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps, rewriter)?;
-    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
+    let encoding = with_structure(&lps, encoding);
+    let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;
     debug!("{symbolic:?}");
 
     let result = reachability_with_callback(storage, &symbolic, options, timing, on_iteration)?;
@@ -181,6 +192,44 @@ pub struct ExploredSymbolicLts {
 
     /// Whether the fixpoint was reached, see [`ReachabilityResult::complete`].
     pub complete: bool,
+}
+
+/// Returns `encoding`, with the structure of the summands of `lps` added when
+/// [`VariableOrder::Structural`] needs it. The positions of the state vector are the process
+/// parameters.
+fn with_structure(lps: &ExplicitLinearProcessSpecification, encoding: &SymbolicLpsOptions) -> SymbolicLpsOptions {
+    let mut encoding = encoding.clone();
+    if encoding.order != VariableOrder::Structural || encoding.structure.is_some() {
+        return encoding;
+    }
+
+    // Seeded from the LPS, so that the constants that preprocessing replaced by variables are
+    // recognised as closed values, as for the control flow analysis.
+    let context = LearnSuccessorsContext::new(lps.lps(), lps.rewriter());
+    let parameters = lps.parameters();
+    encoding.structure = Some(
+        lps.summands()
+            .iter()
+            .map(|summand| SummandStructure {
+                conjuncts: guard_conjuncts(summand.condition(), &parameters, &context)
+                    .into_iter()
+                    .map(|(positions, shape)| GuardConjunct {
+                        positions,
+                        test: match shape {
+                            ConjunctShape::Equals(position, value) => GuardTest::Equals {
+                                position,
+                                value: lps.intern_normal_form(&context, &value.copy().into()),
+                            },
+                            ConjunctShape::Holds(position, value) => GuardTest::Holds { position, value },
+                            ConjunctShape::Other => GuardTest::Other,
+                        },
+                    })
+                    .collect(),
+                constant_writes: constant_assignments(summand.write_assignments(), &parameters, &context),
+            })
+            .collect(),
+    );
+    encoding
 }
 
 #[cfg(test)]

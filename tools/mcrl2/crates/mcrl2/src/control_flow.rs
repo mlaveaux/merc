@@ -383,6 +383,87 @@ fn is_control_flow_parameter<S>(
     constrained_somewhere
 }
 
+/// What a top-level conjunct of a guard requires of the parameters, see [`guard_conjuncts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConjunctShape {
+    /// `d == c` (in either order) for the parameter with this index and a closed value `c`,
+    /// rewritten to normal form.
+    Equals(usize, ATerm),
+
+    /// The Boolean parameter with this index, or its negation `!d` when the flag is false.
+    Holds(usize, bool),
+
+    /// Any other conjunct.
+    Other,
+}
+
+/// Returns the top-level conjuncts of `condition`, flattening nested `&&`: for each the indices into
+/// `parameters` of the parameters that occur free in it, in increasing order, and its shape.
+///
+/// `context` rewrites the value of an equality to normal form, see [`ControlFlowGraph::new`].
+pub fn guard_conjuncts(
+    condition: &DataExpression,
+    parameters: &[DataVariable],
+    context: &LearnSuccessorsContext,
+) -> Vec<(Vec<usize>, ConjunctShape)> {
+    let mut conjuncts = Vec::new();
+    collect_conjuncts(condition, &mut conjuncts);
+
+    conjuncts
+        .iter()
+        .map(|conjunct| {
+            let free = free_variables_data_expression(&conjunct.copy());
+            let positions: Vec<usize> = (0..parameters.len())
+                .filter(|&j| free.contains(&parameters[j]))
+                .collect();
+
+            let shape = if let Some((index, value)) = as_parameter_equality(conjunct, parameters, context) {
+                ConjunctShape::Equals(index, value)
+            } else if let Some(index) = parameter_index(conjunct, parameters) {
+                ConjunctShape::Holds(index, true)
+            } else if is_application(conjunct)
+                && conjunct.data_function_symbol().name() == "!"
+                && let Some(argument) = conjunct.data_arguments().next()
+                && let Some(index) = parameter_index(&DataExpression::new(argument.protect()), parameters)
+            {
+                ConjunctShape::Holds(index, false)
+            } else {
+                ConjunctShape::Other
+            };
+            (positions, shape)
+        })
+        .collect()
+}
+
+/// Returns the indices into `parameters` of the parameters that `assignments` (a list of
+/// `data::assignment` terms, see [`CfgSummand::write_assignments`]) assigns a value that is closed
+/// under `context`, in increasing order.
+pub fn constant_assignments(
+    assignments: &ATermList<ATerm>,
+    parameters: &[DataVariable],
+    context: &LearnSuccessorsContext,
+) -> Vec<usize> {
+    let mut result: Vec<usize> = assignments
+        .iter()
+        .filter_map(|assignment| {
+            let lhs = DataVariable::from(assignment.arg(0).protect());
+            let index = parameters.iter().position(|param| *param == lhs)?;
+            closed_value(context, &assignment.arg(1).protect()).map(|_| index)
+        })
+        .collect();
+    result.sort_unstable();
+    result
+}
+
+/// Returns the index into `parameters` when `expr` is one of them.
+fn parameter_index(expr: &DataExpression, parameters: &[DataVariable]) -> Option<usize> {
+    if !is_variable(expr) {
+        return None;
+    }
+    let variable = DataVariable::from(expr.protect());
+    parameters.iter().position(|param| *param == variable)
+}
+
 /// Collects the top-level conjuncts of `expr`, flattening nested `&&`.
 fn collect_conjuncts(expr: &DataExpression, out: &mut Vec<DataExpression>) {
     if is_application(expr) && expr.data_function_symbol().name() == "&&" {

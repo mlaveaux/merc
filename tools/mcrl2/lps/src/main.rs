@@ -260,6 +260,7 @@ fn handle_explore_symbolic(
     let encoding = SymbolicLpsOptions {
         grouping: args.groups.clone(),
         order: args.reorder.variable_order()?,
+        ..SymbolicLpsOptions::default()
     };
 
     let on_iteration = args.max_iterations.on_iteration();

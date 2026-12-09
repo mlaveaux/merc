@@ -1,6 +1,7 @@
 use std::fmt;
 
 use log::debug;
+use log::info;
 
 use merc_collections::IndexedSet;
 use merc_explore::LPS;
@@ -20,8 +21,11 @@ use oxidd::ldd::Value;
 use parking_lot::Mutex;
 
 use crate::GroupLearner;
+use crate::Order;
 use crate::ReadWritePattern;
+use crate::StructuralOrder;
 use crate::SummandGrouping;
+use crate::SummandStructure;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::VariableOrder;
@@ -131,6 +135,10 @@ pub struct SymbolicLpsOptions {
 
     /// The order in which the state vector positions are stored in the diagram.
     pub order: VariableOrder,
+
+    /// The structure of every summand, in the order of the summands, which
+    /// [`VariableOrder::Structural`] requires.
+    pub structure: Option<Vec<SummandStructure>>,
 }
 
 impl<L: LPS> SymbolicLps<PermutedLps<L>> {
@@ -180,8 +188,26 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
 
         // `order[level]` is the state vector position to store at `level` of the diagram, which is
         // realised by permuting the LPS; from here on the positions of `lps` *are* the levels.
-        let order = options.order.compute(&patterns, num_positions)?;
-        let lps = PermutedLps::new(lps, order)?;
+        let structural = match (&options.order, &options.structure) {
+            (VariableOrder::Structural, Some(structure)) => {
+                let analysis = StructuralOrder::new(&patterns, structure)?;
+                info!("Structural variable order: {}", analysis.summary());
+                Some(analysis)
+            }
+            _ => None,
+        };
+        let order = match &structural {
+            Some(analysis) => {
+                let order = analysis.order();
+                info!(
+                    "Variable order computed from the structure: '{}'",
+                    Order::Explicit(order.clone())
+                );
+                order
+            }
+            None => options.order.compute(&patterns, num_positions)?,
+        };
+        let lps = PermutedLps::new(lps, order.clone())?;
 
         // The patterns of the permuted summands, i.e. the read/write matrix as the diagrams store it.
         let patterns = read_write_patterns(&lps, num_positions)?;
@@ -192,7 +218,13 @@ impl<L: LPS> SymbolicLps<PermutedLps<L>> {
 
         // Distribute the summands over the transition groups, and derive the read/write pattern each
         // group has to cover.
-        let group_indices = options.grouping.compute(&patterns)?;
+        let mut group_indices = options.grouping.compute(&patterns)?;
+        if let Some(analysis) = &structural
+            && !matches!(options.grouping, SummandGrouping::Custom(_))
+        {
+            // The group indices are summand indices, which the permutation does not change.
+            group_indices = analysis.group_order(&order, group_indices);
+        }
         let group_patterns = group_indices
             .iter()
             .map(|indices| transition_group_pattern(&patterns, indices))
@@ -747,6 +779,7 @@ mod tests {
                 let options = SymbolicLpsOptions {
                     grouping,
                     order: VariableOrder::Explicit(order.clone()),
+                    ..SymbolicLpsOptions::default()
                 };
                 for strategy in strategies {
                     assert_eq!(
@@ -767,6 +800,7 @@ mod tests {
         let options = SymbolicLpsOptions {
             grouping: SummandGrouping::None,
             order: VariableOrder::Explicit(vec![2, 1, 0]),
+            ..SymbolicLpsOptions::default()
         };
         let symbolic =
             SymbolicLps::with_options(&storage, GridLps::new(&[2, 3, 4]), &options).expect("the encoding is valid");
@@ -889,6 +923,7 @@ mod tests {
         let options = SymbolicLpsOptions {
             grouping: SummandGrouping::None,
             order: VariableOrder::Explicit(vec![0, 1]),
+            ..SymbolicLpsOptions::default()
         };
         assert!(SymbolicLps::with_options(&storage, GridLps::new(&[2, 3, 4]), &options).is_err());
     }

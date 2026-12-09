@@ -41,7 +41,10 @@ pub use mcrl2_sys::atermpp::ffi::_aterm;
 pub use control_flow::CfgEdge;
 pub use control_flow::CfgSummand;
 pub use control_flow::CfgTarget;
+pub use control_flow::ConjunctShape;
 pub use control_flow::ControlFlowGraph;
+pub use control_flow::constant_assignments;
+pub use control_flow::guard_conjuncts;
 
 pub use data::DataSpecification;
 
