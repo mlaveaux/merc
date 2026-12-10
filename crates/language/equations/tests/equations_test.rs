@@ -69,14 +69,17 @@ impl ParameterisedSystem for System {
         }
     }
 
-    fn map_data<F: FnMut(&DataExpression) -> DataExpression>(&mut self, equation: EquationIndex, f: &mut F) {
+    fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)
+    where
+        F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
+    {
         for expression in &mut self.observed[equation.value()] {
-            *expression = f(expression);
+            *expression = f(&[], expression);
         }
         for call in &mut self.calls[equation.value()] {
-            call.guard = f(&call.guard);
+            call.guard = f(&[], &call.guard);
             for argument in &mut call.arguments {
-                *argument = f(argument);
+                *argument = f(&[], argument);
             }
         }
     }

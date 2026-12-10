@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use merc_aterm::ATermList;
 
@@ -24,7 +25,7 @@ use crate::PbesKind;
 use crate::PropositionalVariable;
 use crate::PropositionalVariableInstantiation;
 use crate::PropositionalVariableInstantiationRef;
-use crate::fold_pbes_expr;
+use crate::fold_pbes_expr_in_context;
 
 /// A [Pbes] as a [ParameterisedSystem], with its equations indexed by the name of their
 /// propositional variable.
@@ -269,7 +270,10 @@ impl ParameterisedSystem for IndexedPbes {
         walk.visit(&formula.copy(), 0);
     }
 
-    fn map_data<F: FnMut(&DataExpression) -> DataExpression>(&mut self, equation: EquationIndex, f: &mut F) {
+    fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)
+    where
+        F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
+    {
         let formula = &mut self.pbes.equations[equation.value()].formula;
         *formula = rebuild(formula, f, None);
     }
@@ -281,7 +285,11 @@ impl ParameterisedSystem for IndexedPbes {
             .value()
             .to_string();
         for other in &mut self.pbes.equations {
-            other.formula = rebuild(&other.formula, &mut DataExpression::clone, Some((&target, keep)));
+            other.formula = rebuild(
+                &other.formula,
+                &mut |_, expression: &DataExpression| expression.clone(),
+                Some((&target, keep)),
+            );
         }
 
         let parameters = retained(std::mem::take(&mut self.parameters[equation.value()]), keep);
@@ -294,20 +302,29 @@ impl ParameterisedSystem for IndexedPbes {
     }
 }
 
-/// `formula` with every data expression, also every argument of an instantiation, replaced by
-/// `f` of it, and the arguments of the instantiations of `filter.0` restricted to the positions
+/// `formula` with every data expression `e`, also every argument of an instantiation, replaced by
+/// `f(bound, e)`, where `bound` holds the variables of the quantifiers around `e`, and the arguments of the instantiations of `filter.0` restricted to the positions
 /// set in `filter.1`.
 fn rebuild<F>(formula: &PbesExpression, f: &mut F, filter: Option<(&str, &[bool])>) -> PbesExpression
 where
-    F: FnMut(&DataExpression) -> DataExpression,
+    F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
 {
+    // The context is the variables bound by the enclosing quantifiers, outermost first.
+    let enter = |kind: &PbesKind<'_>, bound: Rc<[DataVariable]>| match kind {
+        PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
+            bound.iter().cloned().chain(variables.iter()).collect()
+        }
+        _ => bound,
+    };
+
     let mut cache = HashMap::new();
-    fold_pbes_expr(&formula.copy(), &mut cache, |expr, node| match node {
+    fold_pbes_expr_in_context(&formula.copy(), Rc::from([]), &mut cache, enter, |expr, node, bound| match node {
         PbesFold::True | PbesFold::False => expr.protect(),
-        PbesFold::Data(value) => PbesExpression::from(f(&value.protect())),
+        PbesFold::Data(value) => PbesExpression::from(f(&bound, &value.protect())),
         PbesFold::Instantiation(value) => {
             let name = value.name().value().to_string();
-            let mut arguments: Vec<DataExpression> = value.arguments().iter().map(|argument| f(&argument)).collect();
+            let mut arguments: Vec<DataExpression> =
+                value.arguments().iter().map(|argument| f(&bound, &argument)).collect();
             if let Some((target, keep)) = filter
                 && name == target
             {
@@ -462,7 +479,8 @@ mod tests {
 
         let assignments = instantiate_global_variables(&mut system, |_| Some(DataExpression::bool_literal(false)))
             .expect("Bool has a value");
-        assert_eq!(assignments, [(g, DataExpression::bool_literal(false))]);
+        assert_eq!(assignments.variables(), [g]);
+        assert_eq!(assignments.values(), [DataExpression::bool_literal(false)]);
         assert!(system.pbes.global_variables.is_empty());
         assert_eq!(
             system.pbes.initial_state,

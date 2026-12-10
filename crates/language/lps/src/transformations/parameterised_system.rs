@@ -65,13 +65,16 @@ impl ParameterisedSystem for LinearProcessSpecification {
         }
     }
 
-    fn map_data<F: FnMut(&DataExpression) -> DataExpression>(&mut self, equation: EquationIndex, f: &mut F) {
+    fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)
+    where
+        F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
+    {
         debug_assert_eq!(equation.value(), 0, "an LPS has one equation");
         for summand in &mut self.action_summands {
-            map_action_summand(summand, |_, expression| f(expression));
+            map_action_summand(summand, &mut *f);
         }
         for summand in &mut self.deadlock_summands {
-            map_deadlock_summand(summand, |_, expression| f(expression));
+            map_deadlock_summand(summand, &mut *f);
         }
     }
 

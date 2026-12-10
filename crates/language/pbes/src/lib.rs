@@ -55,6 +55,7 @@ pub use transformations::simplify_srf_pbes;
 pub use visitor::PbesExpressionVisitor;
 pub use visitor::PbesFold;
 pub use visitor::fold_pbes_expr;
+pub use visitor::fold_pbes_expr_in_context;
 pub use visitor::try_visit_pbes_expr;
 pub use visitor::visit_pbes_expr;
 pub use well_typed::PbesLocation;

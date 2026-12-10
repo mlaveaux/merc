@@ -119,7 +119,7 @@ pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
         let (variables, constants) = constants(system.parameters(index), values);
         if !variables.is_empty() {
             let sigma = SliceSubstitution::new(&variables, &constants);
-            system.map_data(index, &mut |expression| {
+            system.map_data(index, &mut |_, expression| {
                 if is_first_order(expression) {
                     rewriter.rewrite_with(expression, &sigma)
                 } else {

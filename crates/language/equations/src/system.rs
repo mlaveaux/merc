@@ -40,9 +40,14 @@ pub trait ParameterisedSystem {
     /// and for every instantiation in it.
     fn visit<V: Visitor>(&self, equation: EquationIndex, visitor: &mut V);
 
-    /// Replaces every data expression of the right-hand side of `equation`, observed, guard or
-    /// argument, by its image under `f`.
-    fn map_data<F: FnMut(&DataExpression) -> DataExpression>(&mut self, equation: EquationIndex, f: &mut F);
+    /// Replaces every data expression `e` of the right-hand side of `equation`, observed, guard or
+    /// argument, by `f(bound, e)`, where `bound` holds the variables that binders of the
+    /// right-hand side, such as summation variables and quantifiers, bind at the position of `e`.
+    /// The parameters of `equation` are not in `bound`; a variable in `bound` shadows a parameter
+    /// or global variable with the same name.
+    fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)
+    where
+        F: FnMut(&[DataVariable], &DataExpression) -> DataExpression;
 
     /// Removes the parameters of `equation` whose position is not set in `keep`, from its
     /// declaration, from every instantiation of it and from the initial instantiation.
