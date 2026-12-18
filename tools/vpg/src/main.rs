@@ -131,7 +131,7 @@ struct ReachableArgs {
 /// Project a feature transition system to a set of transition systems
 #[derive(clap::Args, Debug)]
 struct ProjectArgs {
-    /// The filename of the variability parity game to project
+    /// The filename of the feature transition system to project
     filename: PathBuf,
 
     /// The filename of the feature diagram
@@ -535,8 +535,8 @@ fn handle_project_vpg<B: BddBackend>(backend: &B, args: &ProjectVpgArgs, timing:
 
 /// Handle the `translate` subcommand.
 ///
-/// Translates a feature diagram, a feature transition system (FTS), and a modal
-/// formula into a variability parity game.
+/// Translates a labelled transition system and a modal formula into a parity
+/// game.
 fn handle_translate(args: &TranslateArgs) -> Result<(), MercError> {
     let format = guess_lts_format_from_extension(&args.labelled_transition_system, args.format).ok_or_else(|| {
         format!(
@@ -580,11 +580,24 @@ fn handle_translate(args: &TranslateArgs) -> Result<(), MercError> {
     Ok(())
 }
 
-/// Handle the `translate_vpg` subcommand.
+/// Handle the `translate-vpg` subcommand.
 ///
 /// Translates a feature diagram, a feature transition system (FTS), and a modal
 /// formula into a variability parity game.
 fn handle_translate_vpg<B: BddBackend>(backend: &B, args: &TranslateVpgArgs) -> Result<(), MercError> {
+    let format = guess_lts_format_from_extension(&args.fts_filename, args.format).ok_or_else(|| {
+        format!(
+            "Unknown feature transition system format for '{}'.",
+            args.fts_filename.display()
+        )
+    })?;
+
+    if format != LtsFormat::Aut {
+        return Err(MercError::from(
+            "The translate-vpg command only works for feature transition systems in the .aut format.",
+        ));
+    }
+
     // Read feature diagram
     let mut feature_diagram_file = File::open(&args.feature_diagram_filename).map_err(|e| {
         MercError::from(format!(
