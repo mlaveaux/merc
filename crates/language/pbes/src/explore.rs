@@ -1,12 +1,18 @@
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::iter;
 use std::ops::ControlFlow;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use ahash::AHashSet;
-use merc_collections::IndexedSet;
+use log::info;
+use merc_aterm::ATermRef;
+use merc_aterm::ATermString;
+use merc_aterm::ConcurrentTermSet;
+use merc_aterm::ConcurrentTermSetWriter;
+use merc_aterm::ProtectedSend;
+use merc_aterm::Term;
 use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
@@ -17,7 +23,10 @@ use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::StateEffect;
 use merc_explore::Summand;
+use merc_explore::configure_rayon_thread_pool;
 use merc_explore::explore;
+use merc_explore::explore_parallel;
+use merc_io::TimeProgress;
 use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
 use merc_sabre::InnerRewriter;
@@ -26,6 +35,7 @@ use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
+use merc_utilities::ShardedCounter;
 use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
 use merc_utilities::optimized_and;
@@ -34,6 +44,7 @@ use merc_utilities::optimized_disjunction;
 use merc_utilities::optimized_implies;
 use merc_utilities::optimized_not;
 use merc_utilities::optimized_or;
+use merc_vpg::PG;
 use merc_vpg::ParityGame;
 use merc_vpg::ParityGameBuilder;
 use merc_vpg::Player;
@@ -130,8 +141,8 @@ fn owner(psi: &PbesExpression) -> Player {
 }
 
 /// Transforms the instantiated right-hand side of an instantiation before it is
-/// turned into vertices, see [PbesExplorer::new].
-pub type RhsTransform<'a> = &'a dyn Fn(&PropositionalVariableInstantiation, PbesExpression) -> PbesExpression;
+/// turned into vertices, see [PbesExplorer::new]. The threads of a parallel exploration share it.
+pub type RhsTransform<'a> = &'a (dyn Fn(&PropositionalVariableInstantiation, PbesExpression) -> PbesExpression + Sync);
 
 /// The values of the variables that are in scope while a right-hand side is instantiated. A later
 /// binding shadows the earlier ones of the same variable.
@@ -178,74 +189,91 @@ impl RewriteSubstitution for Environment {
     }
 }
 
-/// A right-hand side in the form in which it is instantiated. Nested conjunctions and disjunctions
-/// are a single [Rhs::Chain], and the data guard of every quantifier is separated from the rest.
+/// The index of a [Rhs] in [RightHandSides].
+type RhsIndex = usize;
+
+/// A node of a right-hand side in the form in which it is instantiated. Nested conjunctions and
+/// disjunctions are a single [Rhs::Chain], and the data guard of every quantifier is separated from
+/// the rest.
 enum Rhs {
     Data(DataExpression),
     /// The name of the propositional variable and the arguments.
-    Instantiation(String, Vec<DataExpression>),
-    Not(Rc<Rhs>),
-    Imp(Rc<Rhs>, Rc<Rhs>),
-    Chain(PbesConnective, Vec<Rc<Rhs>>),
+    Instantiation(ATermString, Vec<DataExpression>),
+    Not(RhsIndex),
+    Imp(RhsIndex, RhsIndex),
+    Chain(PbesConnective, Vec<RhsIndex>),
     /// `exists variables . guard && rest`, or `forall variables . !guard || rest`.
     Quantifier {
         quantifier: Quantifier,
         variables: Vec<DataVariable>,
         guard: DataExpression,
-        rest: Rc<Rhs>,
+        rest: RhsIndex,
     },
 }
 
-impl Rhs {
+/// The nodes of the right-hand sides of all equations. They refer to each other by index, since the
+/// threads of an exploration share them and a reference counted one is not [Sync], as a [DataExpression] is not [Send].
+#[derive(Default)]
+struct RightHandSides {
+    nodes: Vec<Rhs>,
+}
+
+impl RightHandSides {
     /// Compiles `formula`. The result has the sharing of `formula`, through `cache`, which can be
     /// used for several formulas.
-    fn new(formula: &PbesExpression, cache: &mut HashMap<PbesExpression, Rc<Rhs>>) -> Rc<Rhs> {
+    fn compile(&mut self, formula: &PbesExpression, cache: &mut HashMap<PbesExpression, RhsIndex>) -> RhsIndex {
         fold_pbes_expr(&formula.copy(), cache, |_, node| {
-            Rc::new(match node {
+            let rhs = match node {
                 PbesFold::True => Rhs::Data(DataExpression::bool_literal(true)),
                 PbesFold::False => Rhs::Data(DataExpression::bool_literal(false)),
                 PbesFold::Data(data) => Rhs::Data(data.protect()),
                 PbesFold::Instantiation(instantiation) => Rhs::Instantiation(
-                    instantiation.name().value().to_string(),
+                    instantiation.name().protect(),
                     instantiation.arguments().iter().collect(),
                 ),
                 PbesFold::Not(body) => Rhs::Not(body),
                 PbesFold::Imp(lhs, rhs) => Rhs::Imp(lhs, rhs),
-                PbesFold::And(lhs, rhs) => Rhs::chain(PbesConnective::And, &lhs, &rhs),
-                PbesFold::Or(lhs, rhs) => Rhs::chain(PbesConnective::Or, &lhs, &rhs),
-                PbesFold::Exists(variables, body) => Rhs::quantifier(Quantifier::Exists, variables.to_vec(), &body),
-                PbesFold::Forall(variables, body) => Rhs::quantifier(Quantifier::Forall, variables.to_vec(), &body),
-            })
+                PbesFold::And(lhs, rhs) => self.chain(PbesConnective::And, lhs, rhs),
+                PbesFold::Or(lhs, rhs) => self.chain(PbesConnective::Or, lhs, rhs),
+                PbesFold::Exists(variables, body) => self.quantifier(Quantifier::Exists, variables.to_vec(), body),
+                PbesFold::Forall(variables, body) => self.quantifier(Quantifier::Forall, variables.to_vec(), body),
+            };
+            self.add(rhs)
         })
     }
 
-    /// The operands of the chain of `connective` at the root, which is `self` for other shapes.
-    fn operands(self: &Rc<Rhs>, connective: PbesConnective) -> Vec<Rc<Rhs>> {
-        match &**self {
+    fn add(&mut self, rhs: Rhs) -> RhsIndex {
+        self.nodes.push(rhs);
+        self.nodes.len() - 1
+    }
+
+    /// The operands of the chain of `connective` at `index`, which is `index` for other shapes.
+    fn operands(&self, index: RhsIndex, connective: PbesConnective) -> Vec<RhsIndex> {
+        match &self.nodes[index] {
             Rhs::Chain(own, operands) if *own == connective => operands.clone(),
-            _ => vec![self.clone()],
+            _ => vec![index],
         }
     }
 
     /// Combines the chains of `lhs` and `rhs`, keeping the first occurrence of a shared operand.
-    fn chain(connective: PbesConnective, lhs: &Rc<Rhs>, rhs: &Rc<Rhs>) -> Rhs {
+    fn chain(&self, connective: PbesConnective, lhs: RhsIndex, rhs: RhsIndex) -> Rhs {
         let mut seen = HashSet::new();
-        let mut operands = lhs.operands(connective);
-        operands.extend(rhs.operands(connective));
-        operands.retain(|operand| seen.insert(Rc::as_ptr(operand)));
+        let mut operands = self.operands(lhs, connective);
+        operands.extend(self.operands(rhs, connective));
+        operands.retain(|operand| seen.insert(*operand));
         Rhs::Chain(connective, operands)
     }
 
     /// Separates the data operands of `body` from the others.
-    fn quantifier(quantifier: Quantifier, variables: Vec<DataVariable>, body: &Rc<Rhs>) -> Rhs {
+    fn quantifier(&mut self, quantifier: Quantifier, variables: Vec<DataVariable>, body: RhsIndex) -> Rhs {
         let connective = match quantifier {
             Quantifier::Exists => PbesConnective::And,
             Quantifier::Forall => PbesConnective::Or,
         };
         let mut data = Vec::new();
         let mut rest = Vec::new();
-        for operand in body.operands(connective) {
-            match &*operand {
+        for operand in self.operands(body, connective) {
+            match &self.nodes[operand] {
                 Rhs::Data(expression) => data.push(expression.clone()),
                 _ => rest.push(operand),
             }
@@ -257,7 +285,7 @@ impl Rhs {
                 Quantifier::Exists => optimized_conjunction(data),
                 Quantifier::Forall => optimized_not(optimized_disjunction(data)),
             },
-            rest: Rc::new(Rhs::Chain(connective, rest)),
+            rest: self.add(Rhs::Chain(connective, rest)),
         }
     }
 }
@@ -292,51 +320,59 @@ impl Rhs {
 ///
 /// The other requirements are checked by [PbesExplorer::new].
 ///
-/// The indices are shared through `&self`, so the explorer is not `Sync` and only supports
-/// sequential exploration.
+/// The explorer is [Sync], so it supports parallel exploration. The threads share its rewriter and the
+/// tables of values and subformulas, and each has a [PbesContext] of its own.
 pub struct PbesExplorer<'a> {
     transformed: TransformedPbes,
     /// The equations in order, followed by [SummandKind::Sink] for `true` and for `false`, and
     /// [SummandKind::Subformula].
     summands: Vec<PbesSummand>,
+    right_hand_sides: RightHandSides,
     initial_state: Vec<usize>,
     rewriter: &'a InnerDataRewriter,
     transform: Option<RhsTransform<'a>>,
-    states: Rc<States>,
+    /// The equations by the name of their propositional variable.
+    equations: Arc<HashMap<String, EquationSignature>>,
+    /// The values of the parameters, in normal form.
+    values: ConcurrentTermSet,
+    subformulas: ConcurrentTermSet,
     /// The lowest priority of an equation.
     lowest_priority: Priority,
 }
 
-/// Translates closed expressions to the states of [PbesExplorer].
-struct States {
-    /// The index and the number of parameters of the equation of every propositional variable.
-    equations: HashMap<String, (usize, usize)>,
-    values: RefCell<IndexedSet<DataExpression>>,
-    subformulas: RefCell<IndexedSet<PbesExpression>>,
+/// What an instantiation needs to know about the equation of its propositional variable.
+struct EquationSignature {
+    index: usize,
+    num_parameters: usize,
 }
 
-impl States {
+/// Translates closed expressions to the states of a [PbesExplorer], on one thread.
+struct StateWriter {
+    equations: Arc<HashMap<String, EquationSignature>>,
+    values: ConcurrentTermSetWriter,
+    subformulas: ConcurrentTermSetWriter,
+}
+
+impl StateWriter {
     /// Writes the state of the vertex for the closed expression `expr`, which is the instantiated
     /// right-hand side of an equation or an operand of it, to `state`.
-    fn write(&self, expr: &PbesExpressionRef<'_>, state: &mut Vec<usize>) -> Result<(), MercError> {
+    fn write(&mut self, expr: &PbesExpressionRef<'_>, state: &mut Vec<usize>) -> Result<(), MercError> {
         state.clear();
         match expr.kind() {
             PbesKind::True => state.push(self.equations.len()),
             PbesKind::False => state.push(self.equations.len() + 1),
             PbesKind::And(..) | PbesKind::Or(..) => {
-                let (index, _) = self.subformulas.borrow_mut().insert(expr.protect());
-                state.extend([self.equations.len() + 2, *index]);
+                state.extend([self.equations.len() + 2, self.subformulas.insert(expr)]);
             }
             PbesKind::Instantiation(instantiation) => {
                 let name = instantiation.name();
-                let &(equation, parameters) = self
+                let equation = self
                     .equations
                     .get(name.value())
                     .ok_or_else(|| format!("The propositional variable {name} has no equation"))?;
-                let mut values = self.values.borrow_mut();
-                state.push(equation);
-                state.extend(instantiation.arguments().iter().map(|value| *values.insert(value).0));
-                if state.len() != parameters + 1 {
+                state.push(equation.index);
+                state.extend(instantiation.arguments().iter().map(|value| self.values.insert(&value)));
+                if state.len() != equation.num_parameters + 1 {
                     return Err(
                         format!("The instantiation {expr} does not match the parameters of its equation").into(),
                     );
@@ -359,8 +395,8 @@ pub struct PbesContext {
     /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
     /// operands are its successors.
     prepared: Option<Result<(PbesVertex, PbesExpression), MercError>>,
-    /// The translation of expressions to states, shared with the explorer.
-    states: Rc<States>,
+    /// The translation of expressions to states.
+    states: StateWriter,
     /// The buffer in which a successor is reported.
     successor: Vec<usize>,
 }
@@ -386,11 +422,11 @@ enum SummandKind {
 
 /// An equation of the explored PBES.
 struct Equation {
-    name: String,
+    name: ATermString,
     parameters: Vec<DataVariable>,
     /// The values of the variables of [TransformedPbes::sigma] that occur in the right-hand side.
     constants: VecSubstitution,
-    rhs: Rc<Rhs>,
+    rhs: RhsIndex,
     priority: Priority,
 }
 
@@ -421,29 +457,29 @@ impl<'a> PbesExplorer<'a> {
         let mut cache = HashMap::new();
         let priorities = compute_priorities(&pbes.equations);
         let lowest_priority = Priority::new(priorities.iter().copied().min().unwrap_or(0));
-        let states = States {
-            equations: pbes
-                .equations
-                .iter()
-                .enumerate()
-                .map(|(index, equation)| {
-                    let name = equation.variable.name().value().to_string();
-                    (name, (index, equation.variable.parameters().iter().count()))
-                })
-                .collect(),
-            values: RefCell::new(IndexedSet::new()),
-            subformulas: RefCell::new(IndexedSet::new()),
-        };
+        let equations = pbes
+            .equations
+            .iter()
+            .enumerate()
+            .map(|(index, equation)| {
+                let signature = EquationSignature {
+                    index,
+                    num_parameters: equation.variable.parameters().iter().count(),
+                };
+                (equation.variable.name().value().to_string(), signature)
+            })
+            .collect();
+        let mut right_hand_sides = RightHandSides::default();
         let summands = pbes
             .equations
             .iter()
             .zip(priorities)
             .map(|(equation, priority)| {
                 SummandKind::Equation(Equation {
-                    name: equation.variable.name().value().to_string(),
+                    name: equation.variable.name().protect(),
                     parameters: equation.variable.parameters().iter().collect(),
                     constants: occurring_constants(&equation.formula, transformed.sigma()),
-                    rhs: Rhs::new(&equation.formula, &mut cache),
+                    rhs: right_hand_sides.compile(&equation.formula, &mut cache),
                     priority: Priority::new(priority),
                 })
             })
@@ -463,18 +499,34 @@ impl<'a> PbesExplorer<'a> {
             .map(|argument| rewriter.rewrite(&mut context, &argument))
             .collect();
         let initial = PropositionalVariableInstantiation::new(pbes.initial_state.name().value(), &arguments);
-        let mut initial_state = Vec::new();
-        states.write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
 
-        Ok(PbesExplorer {
+        let mut result = PbesExplorer {
             transformed,
             summands,
-            initial_state,
+            right_hand_sides,
+            initial_state: Vec::new(),
             rewriter,
             transform,
-            states: Rc::new(states),
+            equations: Arc::new(equations),
+            values: ConcurrentTermSet::new(),
+            subformulas: ConcurrentTermSet::new(),
             lowest_priority,
-        })
+        };
+        let mut initial_state = Vec::new();
+        result
+            .state_writer()
+            .write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
+        result.initial_state = initial_state;
+        Ok(result)
+    }
+
+    /// Returns the translation of expressions to states for the current thread.
+    fn state_writer(&self) -> StateWriter {
+        StateWriter {
+            equations: self.equations.clone(),
+            values: self.values.writer(),
+            subformulas: self.subformulas.writer(),
+        }
     }
 
     /// The PBES that is explored, with the values of its constants.
@@ -487,18 +539,16 @@ impl<'a> PbesExplorer<'a> {
         match &self.summands[state[0]].kind {
             SummandKind::Equation(equation) => {
                 let arguments: Vec<DataExpression> = {
-                    let values = self.states.values.borrow();
+                    let values = self.values.read();
                     state[1..]
                         .iter()
                         .map(|&index| {
-                            values
-                                .get_by_index(index)
-                                .expect("a state has indices of values")
-                                .clone()
+                            let value = values.get_by_index(index).expect("a state has indices of values");
+                            value.protect().into()
                         })
                         .collect()
                 };
-                let instantiation = PropositionalVariableInstantiation::new(&equation.name, &arguments);
+                let instantiation = PropositionalVariableInstantiation::with_name(&equation.name, &arguments);
 
                 context.environment.bindings.clear();
                 let constants = &equation.constants;
@@ -506,7 +556,7 @@ impl<'a> PbesExplorer<'a> {
                     .environment
                     .bind(constants.variables(), constants.values().iter().cloned());
                 context.environment.bind(&equation.parameters, arguments);
-                let mut psi = instantiate(&equation.rhs, self.rewriter, context)?;
+                let mut psi = instantiate(&self.right_hand_sides, equation.rhs, self.rewriter, context)?;
                 if let Some(transform) = self.transform {
                     psi = transform(&instantiation, psi);
                 }
@@ -514,11 +564,13 @@ impl<'a> PbesExplorer<'a> {
             }
             SummandKind::Sink(value) => Ok((PbesVertex::sink(*value), constant(*value))),
             SummandKind::Subformula => {
-                let subformulas = self.states.subformulas.borrow();
-                let psi = subformulas
+                let psi: PbesExpression = self
+                    .subformulas
+                    .read()
                     .get_by_index(state[1])
                     .expect("a state has the index of a subformula")
-                    .clone();
+                    .protect()
+                    .into();
                 Ok((PbesVertex::subformula(&psi, self.lowest_priority), psi))
             }
         }
@@ -560,16 +612,17 @@ fn constant(value: bool) -> PbesExpression {
     }
 }
 
-/// Replaces the variables of `rhs` by their values in the environment, rewrites its data
+/// Replaces the variables of the node `index` of `right_hand_sides` by their values in the environment, rewrites its data
 /// expressions to normal form, and eliminates its quantifiers.
 ///
 /// The environment is the same afterwards, unless an error is returned.
 fn instantiate(
-    rhs: &Rhs,
+    right_hand_sides: &RightHandSides,
+    index: RhsIndex,
     rewriter: &InnerDataRewriter,
     context: &mut PbesContext,
 ) -> Result<PbesExpression, MercError> {
-    match rhs {
+    match &right_hand_sides.nodes[index] {
         Rhs::Data(data) => {
             let result = rewriter.rewrite_with(&mut context.rewriter, data, &context.environment);
             if result.is_true() || result.is_false() {
@@ -583,17 +636,17 @@ fn instantiate(
                 .iter()
                 .map(|argument| rewriter.rewrite_with(&mut context.rewriter, argument, &context.environment))
                 .collect();
-            Ok(PropositionalVariableInstantiation::new(name, &arguments).into())
+            Ok(PropositionalVariableInstantiation::with_name(name, &arguments).into())
         }
-        Rhs::Not(body) => Ok(optimized_not(instantiate(body, rewriter, context)?)),
+        Rhs::Not(body) => Ok(optimized_not(instantiate(right_hand_sides, *body, rewriter, context)?)),
         Rhs::Imp(lhs, rhs) => Ok(optimized_implies(
-            instantiate(lhs, rewriter, context)?,
-            instantiate(rhs, rewriter, context)?,
+            instantiate(right_hand_sides, *lhs, rewriter, context)?,
+            instantiate(right_hand_sides, *rhs, rewriter, context)?,
         )),
         Rhs::Chain(connective, operands) => {
             let mut result = constant(*connective == PbesConnective::And);
             for operand in operands {
-                let operand = instantiate(operand, rewriter, context)?;
+                let operand = instantiate(right_hand_sides, *operand, rewriter, context)?;
                 if combine(*connective, &mut result, operand).is_break() {
                     break;
                 }
@@ -615,7 +668,7 @@ fn instantiate(
             let scope = context.environment.bindings.len();
             for values in solutions(variables, guard, rewriter, context)? {
                 context.environment.bind(variables, values);
-                let instance = instantiate(rest, rewriter, context)?;
+                let instance = instantiate(right_hand_sides, *rest, rewriter, context)?;
                 context.environment.bindings.truncate(scope);
                 if combine(connective, &mut result, instance).is_break() {
                     break;
@@ -701,7 +754,7 @@ impl LPS for PbesExplorer<'_> {
             rewriter: self.rewriter.create_context(),
             environment: Environment::default(),
             prepared: None,
-            states: self.states.clone(),
+            states: self.state_writer(),
             successor: Vec::new(),
         }
     }
@@ -807,6 +860,54 @@ fn compute_priorities(equations: &[PbesEquation]) -> Vec<usize> {
     depths.iter().map(|&depth_of| depth - depth_of + shift).collect()
 }
 
+/// Collects the vertices and edges that an exploration reports.
+struct GameBuilder {
+    game: ParityGameBuilder,
+    labels: Vec<Option<PbesVertexLabel>>,
+}
+
+impl GameBuilder {
+    fn new() -> Self {
+        GameBuilder {
+            // The initial state is the first one that is discovered.
+            game: ParityGameBuilder::new(VertexIndex::new(0)),
+            labels: Vec::new(),
+        }
+    }
+
+    /// Adds the vertex `index`. The vertices can be added in any order.
+    fn add_vertex(&mut self, index: VertexIndex, vertex: PbesVertex) {
+        if self.labels.len() <= *index {
+            self.labels.resize(*index + 1, None);
+        }
+        self.labels[*index] = Some(vertex.label);
+        self.game.add_vertex(index, vertex.owner, vertex.priority);
+    }
+
+    fn finish(self) -> PbesGame {
+        let labels = self
+            .labels
+            .into_iter()
+            .map(|label| label.expect("every discovered state is explored"))
+            .collect();
+        let game = self.game.finish(true, true).with_vertex_labels(labels);
+        info!(
+            "Exploration complete: {} vertices, {} edges",
+            game.num_of_vertices(),
+            game.num_of_edges()
+        );
+        game
+    }
+}
+
+/// Reports the number of vertices and edges that have been explored.
+fn pbes_progress() -> TimeProgress<(usize, usize)> {
+    TimeProgress::new(
+        |(vertices, edges): (usize, usize)| info!("Explored {vertices} vertices, {edges} edges..."),
+        1,
+    )
+}
+
 /// Instantiates `pbes` into a parity game, see [PbesExplorer]. The initial vertex is the initial
 /// instantiation, and `rewriter`, `transformations` and `transform` are passed to
 /// [PbesExplorer::new].
@@ -818,35 +919,25 @@ pub fn explore_pbes(
     strategy: ExplorationStrategy,
     timing: &Timing,
 ) -> Result<PbesGame, MercError> {
-    struct Builder {
-        game: ParityGameBuilder,
-        labels: Vec<Option<PbesVertexLabel>>,
-    }
-
     let explorer = PbesExplorer::new(pbes, rewriter, transformations, transform)?;
-    let mut builder = Builder {
-        game: ParityGameBuilder::new(VertexIndex::new(0)),
-        labels: Vec::new(),
-    };
+    let progress = pbes_progress();
+    let vertices = Cell::new(0);
+    let edges = Cell::new(0);
+
+    let mut builder = GameBuilder::new();
     let initial = explore(
         &explorer,
         strategy,
         timing,
         &mut builder,
         |builder, state, vertex| {
-            // States are reported in exploration order, which for depth-first exploration is not
-            // the order in which indices were assigned.
-            let index = state.value();
-            if builder.labels.len() <= index {
-                builder.labels.resize(index + 1, None);
-            }
-            builder.labels[index] = Some(vertex.label.clone());
-            builder
-                .game
-                .add_vertex(VertexIndex::new(index), vertex.owner, vertex.priority);
+            vertices.set(vertices.get() + 1);
+            builder.add_vertex(VertexIndex::new(state.value()), vertex.clone());
             Ok(())
         },
         |builder, from, _label, to| {
+            edges.set(edges.get() + 1);
+            progress.print((vertices.get(), edges.get()));
             builder
                 .game
                 .add_edge(VertexIndex::new(from.value()), VertexIndex::new(to.value()));
@@ -855,12 +946,132 @@ pub fn explore_pbes(
     )?;
     debug_assert_eq!(initial.value(), 0, "the initial state is the first one discovered");
 
-    let labels = builder
-        .labels
-        .into_iter()
-        .map(|label| label.expect("every discovered state is explored"))
-        .collect();
-    Ok(builder.game.finish(true, true).with_vertex_labels(labels))
+    Ok(builder.finish())
+}
+
+/// The part of a parity game that one thread explores.
+#[derive(Default)]
+struct Partition {
+    vertices: Vec<PartitionVertex>,
+    /// The instantiations of the vertices with [PartitionLabel::Instantiation], in the same order. A
+    /// [PbesVertexLabel] cannot be sent to the thread that builds the game.
+    instantiations: ProtectedSend<Vec<ATermRef<'static>>>,
+    edges: Vec<(VertexIndex, VertexIndex)>,
+}
+
+/// A [PbesVertex] with its index, without the instantiation.
+struct PartitionVertex {
+    index: VertexIndex,
+    owner: Player,
+    priority: Priority,
+    label: PartitionLabel,
+}
+
+/// The kinds of [PbesVertexLabel].
+enum PartitionLabel {
+    Instantiation,
+    Subformula,
+    Sink(bool),
+}
+
+impl Partition {
+    fn add_vertex(&mut self, index: VertexIndex, vertex: &PbesVertex) {
+        let label = match &vertex.label {
+            PbesVertexLabel::Instantiation(instantiation) => {
+                self.instantiations.write(|terms| terms.push(instantiation.get()));
+                PartitionLabel::Instantiation
+            }
+            PbesVertexLabel::Subformula => PartitionLabel::Subformula,
+            PbesVertexLabel::Sink(value) => PartitionLabel::Sink(*value),
+        };
+        self.vertices.push(PartitionVertex {
+            index,
+            owner: vertex.owner,
+            priority: vertex.priority,
+            label,
+        });
+    }
+
+    /// Adds the vertices and edges to `builder`.
+    fn add_to(self, builder: &mut GameBuilder) {
+        let terms = self.instantiations.read();
+        let mut instantiations = terms.iter();
+        for vertex in self.vertices {
+            let label = match vertex.label {
+                PartitionLabel::Instantiation => {
+                    let term = instantiations.next().expect("there is a term for every instantiation");
+                    PbesVertexLabel::Instantiation(term.protect().into())
+                }
+                PartitionLabel::Subformula => PbesVertexLabel::Subformula,
+                PartitionLabel::Sink(value) => PbesVertexLabel::Sink(value),
+            };
+            builder.add_vertex(
+                vertex.index,
+                PbesVertex {
+                    owner: vertex.owner,
+                    priority: vertex.priority,
+                    label,
+                },
+            );
+        }
+        for (from, to) in self.edges {
+            builder.game.add_edge(from, to);
+        }
+    }
+}
+
+/// As [explore_pbes], with `threads` worker threads, which are pinned to the processor cores when
+/// `pinned` is true.
+///
+/// # Postconditions
+///
+/// The game is the one of [explore_pbes] up to the numbering of the vertices other than the initial
+/// one, which depends on the scheduling of the threads.
+pub fn explore_pbes_parallel(
+    pbes: &Pbes,
+    rewriter: &InnerDataRewriter,
+    transformations: &[PbesTransformation],
+    transform: Option<RhsTransform<'_>>,
+    threads: usize,
+    pinned: bool,
+    timing: &Timing,
+) -> Result<PbesGame, MercError> {
+    let explorer = PbesExplorer::new(pbes, rewriter, transformations, transform)?;
+    let pool = configure_rayon_thread_pool(threads, pinned)?;
+    let progress = pbes_progress();
+    let vertices = ShardedCounter::new();
+    let edges = ShardedCounter::new();
+
+    let (initial, partitions) = timing.measure("explore", || {
+        pool.install(|| {
+            explore_parallel(
+                &explorer,
+                Partition::default,
+                |partition: &mut Partition, state, vertex| {
+                    vertices.increment();
+                    partition.add_vertex(VertexIndex::new(state.value()), vertex);
+                    Ok(())
+                },
+                |partition: &mut Partition, from, _label, to| {
+                    edges.increment();
+                    if progress.is_due() {
+                        progress.print((vertices.get() as usize, edges.get() as usize));
+                    }
+                    partition
+                        .edges
+                        .push((VertexIndex::new(from.value()), VertexIndex::new(to.value())));
+                    Ok(())
+                },
+            )
+        })
+    })?;
+    debug_assert_eq!(initial.value(), 0, "the initial state is the first one discovered");
+
+    let mut builder = GameBuilder::new();
+    for partition in partitions {
+        partition.add_to(&mut builder);
+    }
+    Ok(builder.finish())
 }
 
 #[cfg(test)]

@@ -55,6 +55,7 @@ use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
+use merc_pbes::explore_pbes_parallel;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
@@ -574,7 +575,7 @@ fn test_random_quantifier_transformations_keep_the_solution() {
 }
 
 /// The winner of the parity game of a PBES is its solution, whichever transformations the explorer
-/// applies, also after transforming its quantifiers. Putting the constants of the prepared PBES back
+/// applies and with several threads, also after transforming its quantifiers. Putting the constants of the prepared PBES back
 /// gives a PBES with the same solution.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
@@ -620,21 +621,25 @@ fn test_random_exploration_agrees_with_the_solution() {
         }
 
         for transformations in [&[], EXPLICIT_PBES_PREPROCESSING, &random] {
-            let game = explore_pbes(
-                &pbes,
-                &shared,
-                transformations,
-                None,
-                ExplorationStrategy::Bfs,
-                &Timing::new(),
-            )
-            .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
-            let (winning, _) = solve_zielonka(&game, false);
-            assert_eq!(
-                winning[Player::Even.to_index()][*game.initial_vertex()],
-                expected,
-                "with {name} and {transformations:?}, the game of\n{pbes}\nhas another solution than\n{input}"
-            );
+            let timing = Timing::new();
+            for (threads, game) in [
+                (
+                    1,
+                    explore_pbes(&pbes, &shared, transformations, None, ExplorationStrategy::Bfs, &timing),
+                ),
+                (
+                    3,
+                    explore_pbes_parallel(&pbes, &shared, transformations, None, 3, false, &timing),
+                ),
+            ] {
+                let game = game.unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
+                let (winning, _) = solve_zielonka(&game, false);
+                assert_eq!(
+                    winning[Player::Even.to_index()][*game.initial_vertex()],
+                    expected,
+                    "with {name}, {transformations:?} and {threads} threads, the game of\n{pbes}\nhas another solution than\n{input}"
+                );
+            }
         }
     });
 }

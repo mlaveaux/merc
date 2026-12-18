@@ -218,8 +218,14 @@ mod inner {
     impl PropositionalVariableInstantiation {
         #[merc_ignore]
         pub fn new(name: &str, arguments: &[DataExpression]) -> Self {
+            Self::with_name(&ATermString::new(name), arguments)
+        }
+
+        /// As [PropositionalVariableInstantiation::new], for a name that is a term already. This
+        /// avoids looking up the name, for which threads contend.
+        #[merc_ignore]
+        pub fn with_name(name: &ATermString, arguments: &[DataExpression]) -> Self {
             let arguments = ATermList::from_double_iter(arguments.iter().cloned());
-            let name = ATermString::new(name);
             PBES_SYMBOLS.with(|symbols| {
                 let args: &[ATermRef<'_>] = &[name.copy().into(), arguments.copy()];
                 ATerm::with_args(&*symbols.instantiation, args).protect().into()

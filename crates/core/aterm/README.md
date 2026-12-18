@@ -58,7 +58,8 @@ for looking up terms that already exist, and avoiding protections when possible,
 by using the `ATermRef` struct and the `Return` struct to cheaply return terms
 without taking ownership. Furthermore, the `Protected` struct can be used to
 cheaply store many terms in a single protection, for example by using
-`Protected<Vec<ATermRef<'static>>>` to store a vector of terms.
+`Protected<Vec<ATermRef<'static>>>` to store a vector of terms. The
+`ConcurrentTermSet` does the same for a set of terms that several threads fill.
 
 The crate also provides serialization of terms to the same binary format that is
 used in the mCRL2 toolset (implemented in the `aterm_binary_stream` module),

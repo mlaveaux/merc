@@ -48,6 +48,9 @@ for equation in srf.equations() {
 }
 ```
 
+A PBES can also be explored into a parity game with `explore_pbes`, or with
+several threads with `explore_pbes_parallel`.
+
 ## Safety
 
 This crate contains no unsafe code.

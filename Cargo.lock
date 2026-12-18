@@ -1529,7 +1529,6 @@ dependencies = [
  "ena",
  "log",
  "merc_aterm",
- "merc_collections",
  "merc_data",
  "merc_enumerate",
  "merc_equations",

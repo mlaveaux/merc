@@ -31,6 +31,7 @@ pub use explore::PbesVertex;
 pub use explore::PbesVertexLabel;
 pub use explore::RhsTransform;
 pub use explore::explore_pbes;
+pub use explore::explore_pbes_parallel;
 pub use io_pbes::read_pbes;
 pub use io_pbes::write_pbes;
 pub use parameterised_system::IndexedPbes;

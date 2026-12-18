@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 
 use itertools::Itertools;
 use log::debug;
@@ -11,9 +10,9 @@ use log::info;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermList;
-use merc_aterm::ATermRef;
 use merc_aterm::ATermSend;
-use merc_aterm::ProtectedSend;
+use merc_aterm::ConcurrentTermSet;
+use merc_aterm::ConcurrentTermSetWriter;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_aterm::structural_cmp;
@@ -53,7 +52,6 @@ use merc_sabre::InnerRewriter;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
-use merc_unsafety::ConcurrentIndexedSet;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
 use merc_utilities::Timing;
@@ -435,10 +433,6 @@ fn multi_action_term(mut actions: Vec<MCRL2Action>, time: &DataExpression) -> MC
     MCRL2TimedMultiAction::new(ATermList::from_double_iter(actions.into_iter()), time.copy())
 }
 
-/// Interns the data expressions observed as parameter values, shared by all worker threads. The
-/// set is a garbage collection root for its terms, so an entry is a plain reference.
-type ValueTable = ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>;
-
 /// Explicit-state view of a linear process that implements the [merc_explore::LPS] trait.
 ///
 /// State vectors are indices into a shared table of the parameter values in normal form. The view
@@ -449,7 +443,7 @@ pub struct ExplicitLinearProcessSpecification<'r> {
     /// Shared by the worker threads, which each have a context for it.
     rewriter: &'r InnerDataRewriter,
     summands: Vec<ExplicitSummand<'r>>,
-    values: Arc<ValueTable>,
+    values: ConcurrentTermSet,
     initial_state: Vec<usize>,
 }
 
@@ -463,21 +457,13 @@ impl<'r> ExplicitLinearProcessSpecification<'r> {
         transformations: &[LpsTransformation],
     ) -> Result<Self, MercError> {
         let lps = TransformedLps::new(lps, rewriter, transformations)?;
-        let values = Arc::new(ValueTable::default());
         let summands = lps
             .lps()
             .action_summands
             .iter()
             .enumerate()
             .map(|(index, summand)| {
-                ExplicitSummand::new(
-                    index,
-                    summand,
-                    &lps.lps().process_parameters,
-                    lps.sigma(),
-                    values.clone(),
-                    rewriter,
-                )
+                ExplicitSummand::new(index, summand, &lps.lps().process_parameters, lps.sigma(), rewriter)
             })
             .collect();
 
@@ -485,7 +471,7 @@ impl<'r> ExplicitLinearProcessSpecification<'r> {
             lps,
             rewriter,
             summands,
-            values,
+            values: ConcurrentTermSet::new(),
             initial_state: Vec::new(),
         };
 
@@ -530,41 +516,7 @@ impl<'r> ExplicitLinearProcessSpecification<'r> {
     /// vectors.
     pub fn intern_normal_form(&self, context: &mut ExplicitContext, value: &DataExpression) -> usize {
         let normal_form = self.rewrite_closed(context, value);
-        context.cache.intern(&self.values, &normal_form)
-    }
-}
-
-/// The per-thread view on the values of the [ValueTable], avoiding the shared table and the
-/// protection of a term in the common case.
-#[derive(Default)]
-struct ValueCache {
-    indices: HashMap<DataExpression, usize>,
-    values: Vec<Option<DataExpression>>,
-}
-
-impl ValueCache {
-    fn intern(&mut self, table: &ValueTable, value: &DataExpression) -> usize {
-        if let Some(index) = self.indices.get(value) {
-            return *index;
-        }
-
-        let (index, _) = table.read().insert(value.get());
-        self.indices.insert(value.clone(), index);
-        index
-    }
-
-    fn get(&mut self, table: &ValueTable, index: usize) -> &DataExpression {
-        if index >= self.values.len() {
-            self.values.resize_with(index + 1, || None);
-        }
-        self.values[index].get_or_insert_with(|| {
-            table
-                .read()
-                .get_by_index(index)
-                .expect("an interned value must be present")
-                .protect()
-                .into()
-        })
+        context.values.insert(&normal_form)
     }
 }
 
@@ -574,7 +526,7 @@ pub struct ExplicitContext {
     /// For every summand, the image of its substitution, see [ExplicitSummand::variables].
     images: Vec<Vec<DataExpression>>,
     constants: VecSubstitution,
-    cache: ValueCache,
+    values: ConcurrentTermSetWriter,
     labels: HashMap<ATerm, LpsMultiActionLabel>,
     next_state: Vec<usize>,
 }
@@ -596,7 +548,6 @@ pub struct ExplicitSummand<'r> {
     writes: Vec<DataExpression>,
     actions: Vec<(MCRL2ActionLabel, Vec<DataExpression>)>,
     time: Option<DataExpression>,
-    values: Arc<ValueTable>,
     rewriter: &'r InnerDataRewriter,
 }
 
@@ -606,7 +557,6 @@ impl<'r> ExplicitSummand<'r> {
         summand: &ActionSummand,
         parameters: &[DataVariable],
         constants: &VecSubstitution,
-        values: Arc<ValueTable>,
         rewriter: &'r InnerDataRewriter,
     ) -> Self {
         debug_assert!(
@@ -669,7 +619,6 @@ impl<'r> ExplicitSummand<'r> {
                 .map(|action| (action_label_term(&action.label), action.arguments.clone()))
                 .collect(),
             time: summand.action.time.clone(),
-            values,
             rewriter,
         }
     }
@@ -715,7 +664,7 @@ impl<'r> LPS for ExplicitLinearProcessSpecification<'r> {
             rewriter: self.rewriter.create_context(),
             images: self.summands.iter().map(|summand| summand.image.clone()).collect(),
             constants: self.lps.sigma().clone(),
-            cache: ValueCache::default(),
+            values: self.values.writer(),
             labels: HashMap::new(),
             next_state: Vec::new(),
         }
@@ -734,7 +683,7 @@ fn report_solution<R, F>(
     summand: &ExplicitSummand<'_>,
     rewriter: &mut R,
     image: &[DataExpression],
-    cache: &mut ValueCache,
+    values: &mut ConcurrentTermSetWriter,
     labels: &mut HashMap<ATerm, LpsMultiActionLabel>,
     next_state: &mut [usize],
     report: &mut F,
@@ -746,7 +695,7 @@ where
     let sigma = SliceSubstitution::new(&summand.variables, image);
     for (&position, write) in summand.write_indices.iter().zip(&summand.writes) {
         let value = rewriter.rewrite_with(write, &sigma);
-        next_state[position] = cache.intern(&summand.values, &value);
+        next_state[position] = values.insert(&value);
     }
 
     let action_terms = summand
@@ -797,7 +746,7 @@ impl Summand for ExplicitSummand<'_> {
         let ExplicitContext {
             rewriter: rewriter_context,
             images,
-            cache,
+            values,
             labels,
             next_state,
             ..
@@ -805,8 +754,15 @@ impl Summand for ExplicitSummand<'_> {
         let image = &mut images[self.index];
 
         let num_summation_variables = self.summation_variables.len();
-        for (offset, &position) in self.read_indices.iter().enumerate() {
-            image[num_summation_variables + offset] = cache.get(&self.values, state[position]).clone();
+        {
+            let values = values.set().read();
+            for (offset, &position) in self.read_indices.iter().enumerate() {
+                image[num_summation_variables + offset] = values
+                    .get_by_index(state[position])
+                    .expect("an interned value must be present")
+                    .protect()
+                    .into();
+            }
         }
 
         let condition = self.rewriter.rewrite_with(
@@ -829,7 +785,7 @@ impl Summand for ExplicitSummand<'_> {
                 return Err(undecided_condition(&condition));
             }
             let mut rewriter = BoundRewriter::new(self.rewriter, rewriter_context);
-            return report_solution(self, &mut rewriter, image, cache, labels, next_state, &mut report);
+            return report_solution(self, &mut rewriter, image, values, labels, next_state, &mut report);
         }
 
         let outcome = self.rewriter.enumerate_normalized(
@@ -838,7 +794,7 @@ impl Summand for ExplicitSummand<'_> {
             condition,
             |rewriter, solution| {
                 image[..num_summation_variables].clone_from_slice(solution.values());
-                match report_solution(self, rewriter, image, cache, labels, next_state, &mut report) {
+                match report_solution(self, rewriter, image, values, labels, next_state, &mut report) {
                     Ok(()) => ControlFlow::Continue(()),
                     Err(error) => ControlFlow::Break(error),
                 }
