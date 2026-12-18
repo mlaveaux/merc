@@ -10,7 +10,9 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_enumerate::Outcome;
+use merc_lowering::add_expression_sorts;
 use merc_lowering::lower_data_specification;
+use merc_lowering::lower_expression;
 use merc_rewriter::DataRewriter;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
@@ -24,8 +26,11 @@ use merc_sabre::Rewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::SliceSubstitution;
+use merc_syntax::DataExpr;
+use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::NumberEncoding;
 use merc_utilities::random_test;
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -258,4 +263,128 @@ fn test_quantifiers_are_left_without_a_data_specification() {
             DataRewriter::from(InnerDataRewriter::from_rules(kind, &RewriteSpecification::new(vec![])).unwrap());
         assert_eq!(rewriter.rewrite(&quantifier), quantifier, "{kind:?}");
     }
+}
+
+/// Type checks the `expressions` against the specification `source`, adds their sorts to it, and
+/// returns their normal forms.
+fn normal_forms_of_standalone(
+    kind: RewriterKind,
+    source: &str,
+    expressions: &[String],
+    encoding: NumberEncoding,
+) -> Vec<DataExpression> {
+    let untyped = UntypedDataSpecification::parse(source).unwrap();
+    let mut typed = DataSpecification::from_untyped_with(untyped, encoding, &mut SourceMap::new()).unwrap();
+    let terms: Vec<DataExpression> = expressions
+        .iter()
+        .map(|expression| {
+            let checked = typed
+                .typecheck_expression(&DataExpr::parse(expression).unwrap())
+                .unwrap();
+            lower_expression(&typed, &checked)
+        })
+        .collect();
+    add_expression_sorts(&mut typed, &terms).unwrap();
+    let data_spec = lower_data_specification(&typed);
+    let mut rewriter = DataRewriter::new(kind, &data_spec).unwrap();
+    terms.iter().map(|term| rewriter.rewrite(term)).collect()
+}
+
+/// Asserts that every one of the `expressions` is rewritten to `true`.
+fn assert_standalone_hold(source: &str, expressions: &[&str], encoding: NumberEncoding) {
+    let expressions: Vec<String> = expressions.iter().map(|expression| expression.to_string()).collect();
+    for kind in DECIDING {
+        let results = normal_forms_of_standalone(kind, source, &expressions, encoding);
+        for (expression, result) in expressions.iter().zip(results) {
+            assert_eq!(
+                result,
+                DataExpression::bool_literal(true),
+                "{expression} with {kind:?} and {encoding:?}"
+            );
+        }
+    }
+}
+
+/// An expression is evaluated when the specification does not use its sorts.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_standalone_expression_with_unused_sorts_is_evaluated() {
+    for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
+        assert_standalone_hold(
+            "map f: Bool; eqn f = true;",
+            &["3 == 3", "[1] ++ [2] == [1, 2]", "{1} == {1}", "#[true, false] == 2"],
+            encoding,
+        );
+    }
+}
+
+/// The equations are those of the given number encoding, also when the numbers of the expression
+/// do not determine it: `@c1` occurs in both encodings.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_standalone_expression_uses_the_given_encoding() {
+    let results = normal_forms_of_standalone(
+        RewriterKind::Innermost,
+        "map f: Bool;",
+        &["1 + 1".to_string()],
+        NumberEncoding::Binary,
+    );
+    assert_eq!(results[0].to_string(), "@cDub(false, @c1)");
+}
+
+/// The recognisers, projections and comparisons of structured sorts, named or not, and the
+/// equations of the user are available to the expression.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_standalone_expression_over_structured_sorts_is_evaluated() {
+    assert_standalone_hold(
+        "sort A = Nat; D = struct d1(p: A, q: struct e1 | e2)?r1 | d2?r2;
+         map g: D; h: struct u | v;
+         eqn g = d1(3, e1);",
+        &[
+            "p(g) == 3",
+            "q(g) == e1",
+            "r1(g) && !r2(g)",
+            "g != d2",
+            "[g, d2] . 1 == d2",
+            "[e1] != [e2]",
+            "[h] == [h]",
+        ],
+        NumberEncoding::Binary,
+    );
+}
+
+/// A structured sort that is only non-empty because of a separately declared constructor does not
+/// prevent an expression from being evaluated.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_standalone_expression_with_constructor_outside_the_structured_sort() {
+    assert_standalone_hold(
+        "sort D = struct c(D); cons e: D;",
+        &["e == e", "c(e) == c(e)", "#[e, c(e)] == 2"],
+        NumberEncoding::Binary,
+    );
+}
+
+/// An expression has the same normal form as when an equation of the specification contains it.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_random_standalone_expression_agrees_with_specification() {
+    random_test(3, |rng| {
+        let list = |rng: &mut StdRng| {
+            let elements: Vec<String> = (0..rng.random_range(1..4)).map(|_| random_expression(rng, 1)).collect();
+            format!("[{}]", elements.join(", "))
+        };
+        let expressions: Vec<String> = (0..20).map(|_| format!("{} ++ {}", list(rng), list(rng))).collect();
+        let (data_spec, terms) = lower("List(Bool)", &expressions);
+        for kind in DECIDING {
+            let mut rewriter = DataRewriter::new(kind, &data_spec).unwrap();
+            let expected: Vec<DataExpression> = terms.iter().map(|term| rewriter.rewrite(term)).collect();
+            assert_eq!(
+                normal_forms_of_standalone(kind, "map f: Bool;", &expressions, NumberEncoding::default()),
+                expected,
+                "{expressions:?} with {kind:?}"
+            );
+        }
+    });
 }

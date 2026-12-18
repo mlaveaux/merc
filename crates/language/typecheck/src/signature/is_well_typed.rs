@@ -15,17 +15,10 @@ use merc_utilities::Step;
 use crate::InferenceError;
 use crate::nonempty_sorts;
 
-/// The post-normalization well-typedness checks of 15.1.7 that
-/// `build_signature` does not already cover. Needs to run after sort
+/// Checks that every sort of `spec` is syntactically non-empty (15.1.7). Needs to run after sort
 /// normalization.
-///
-/// * No duplicate equation variables in a `var` block.
-/// * sort non-emptiness.
-pub(crate) fn is_well_typed(spec: &UntypedDataSpecification) -> Result<(), WellTypedError> {
-    check_equation_well_formedness(spec)?;
-
-    // Check that all sorts are syntactically non-empty. `nonempty_sorts`
-    // already assumes sorts without constructors to be non-empty.
+pub(crate) fn check_nonempty_sorts(spec: &UntypedDataSpecification) -> Result<(), WellTypedError> {
+    // `nonempty_sorts` already assumes sorts without constructors to be non-empty.
     let nonempty = nonempty_sorts(spec);
     for sort in &spec.sort_declarations {
         let id = sort.id.expect("The sorts must be resolved");

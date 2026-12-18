@@ -9,6 +9,7 @@ mod system_symbols;
 #[cfg(test)]
 mod instantiation_tests;
 
+pub use complete_data_specification::add_expression_sorts;
 pub use complete_data_specification::complete_data_specification;
 pub use lowering::lower_data_specification;
 pub use lowering::lower_expression;

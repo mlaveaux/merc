@@ -13,6 +13,7 @@ use log::warn;
 use merc_data::DataExpression;
 use merc_formula::FormulaType;
 use merc_formula::ModalSpecification;
+use merc_lowering::add_expression_sorts;
 use merc_lowering::lower_data_specification;
 use merc_lowering::lower_expression;
 use merc_pbes::PbesSpecification;
@@ -340,6 +341,8 @@ fn run_rewrite(args: RewriteArgs, timing: &Timing) -> Result<(), MercError> {
                 terms.push(typecheck_expression(&mut data_spec, text)?);
             }
 
+            // The terms can use sorts that the specification does not.
+            add_expression_sorts(&mut data_spec, &terms)?;
             let mcrl2_spec = lower_data_specification(&data_spec);
             info!("Loaded {} equation(s)", mcrl2_spec.equations().len());
 

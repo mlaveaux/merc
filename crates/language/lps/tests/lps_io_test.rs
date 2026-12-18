@@ -182,13 +182,15 @@ fn random_lps_print_parse_fixpoint() {
     });
 }
 
-/// A lowered specification that is written and read again has every constructor once.
+/// A lowered specification that is written and read again has every constructor once, also when only
+/// a separately declared constructor makes a structured sort non-empty.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_structured_sort_round_trip() {
     for (text, expected) in [
         ("sort D = struct c(D) | d; cons e: D;", vec!["c", "d", "e"]),
         ("sort D = struct c(p: D)?is_c | d; cons e: D;", vec!["c", "d", "e"]),
+        ("sort D = struct c(D); cons e: D;", vec!["c", "e"]),
     ] {
         let typed = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap();
         let mut lps = example();

@@ -861,6 +861,9 @@ fn flatten_product_domain(sort: &SortExpression, domain: &mut Vec<DataSortExpres
 ///   and comparison templates that `data` uses. Only those of the user are in the [user defined
 ///   part](Mcrl2DataSpecification::user_defined).
 ///
+/// The result is complete for the terms of `data` itself and for its context sorts. Use
+/// [`add_expression_sorts`](crate::add_expression_sorts) first to also cover other terms.
+///
 /// # Panics
 ///
 /// When an equation that type checking accepted cannot be lowered, which is a bug.

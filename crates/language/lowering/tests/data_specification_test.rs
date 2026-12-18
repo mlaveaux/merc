@@ -4,6 +4,8 @@ use merc_data::Mcrl2DataSpecification;
 use merc_lowering::complete_data_specification;
 use merc_lowering::lower_data_specification;
 use merc_lowering::raise_sort;
+use merc_syntax::SortExpression;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -367,4 +369,57 @@ fn test_user_defined_part_is_what_the_user_wrote() {
     for equation in lowered.equations() {
         assert!(completed.equations().contains(equation), "{equation} is lost");
     }
+}
+
+/// Adding context sorts gives the same specification as type checking with them: also for an alias,
+/// a container that needs another one, and a function sort with a new number of arguments.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_added_context_sorts_are_as_given_at_the_start() {
+    let source = || UntypedDataSpecification::parse("sort D = struct d; L = List(D); map f: Bool;").unwrap();
+    // The sorts as they are written in a mapping.
+    let sorts: Vec<SortExpression> =
+        UntypedDataSpecification::parse("map a: L; b: Set(Pos); c: D # Bool # Pos -> List(L);")
+            .unwrap()
+            .map_declarations
+            .iter()
+            .map(|map| map.sort.clone())
+            .collect();
+
+    for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
+        let expected =
+            DataSpecification::with_context_sorts(source(), sorts.clone(), encoding, &mut SourceMap::new()).unwrap();
+        let expected = lower_data_specification(&expected);
+
+        let mut typed = DataSpecification::from_untyped_with(source(), encoding, &mut SourceMap::new()).unwrap();
+        let before = lower_data_specification(&typed);
+        // Adding the sorts twice, and one by one, makes no difference.
+        for sort in sorts.iter().chain(&sorts) {
+            typed.add_context_sorts(vec![sort.clone()]).unwrap();
+        }
+        let added = lower_data_specification(&typed);
+
+        assert!(before.equations().len() < added.equations().len());
+        assert_eq!(added.constructors(), expected.constructors());
+        assert_eq!(added.mappings(), expected.mappings());
+        assert_eq!(added.equations(), expected.equations());
+    }
+}
+
+/// A context sort that is not declared is rejected, and the other sorts are not added either.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_undeclared_context_sort_is_rejected() {
+    let mut typed = DataSpecification::from_untyped(UntypedDataSpecification::parse("map f: Bool;").unwrap()).unwrap();
+    let before = lower_data_specification(&typed);
+
+    let undeclared = SortExpressionKind::Reference("D".to_string()).into();
+    let nat = UntypedDataSpecification::parse("map a: List(Nat);")
+        .unwrap()
+        .map_declarations[0]
+        .sort
+        .clone();
+    assert!(typed.add_context_sorts(vec![nat, undeclared]).is_err());
+
+    assert_eq!(lower_data_specification(&typed).equations(), before.equations());
 }

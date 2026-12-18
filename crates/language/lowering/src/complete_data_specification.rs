@@ -20,6 +20,7 @@ use merc_syntax::SourceMap;
 use merc_syntax::Traverse;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::WellTypedError;
 use merc_typecheck::internal::is_system_generated_name;
 use merc_utilities::MercError;
 use merc_utilities::Span;
@@ -126,6 +127,53 @@ where
         user_equations,
     )
     .with_system_defined(constructors, mappings, equations))
+}
+
+/// Adds the sorts that occur in `expressions` to the context sorts of `data`, so that the result of
+/// [`lower_data_specification`] also contains the system defined constructors, mappings and
+/// equations that these expressions need.
+///
+/// [`complete_data_specification`] is the counterpart for a specification that is already lowered,
+/// such as one that is read from a file.
+///
+/// # Preconditions
+///
+/// - The `expressions` were type checked against `data` and lowered with
+///   [`lower_expression`](crate::lower_expression).
+///
+/// # Postconditions
+///
+/// - `data` is as after [`DataSpecification::add_context_sorts`] with the sorts of the function
+///   symbols and variables in `expressions`, except for the sorts that mention a system internal
+///   sort, such as `@word`, whose operations are generated with the basic sorts.
+///
+/// # Errors
+///
+/// Fails when an expression contains a sort that `data` does not declare.
+pub fn add_expression_sorts(
+    data: &mut DataSpecification,
+    expressions: &[DataExpression],
+) -> Result<(), WellTypedError> {
+    let system: HashSet<&str> = data
+        .system_defined_specification()
+        .sort_declarations
+        .iter()
+        .map(|decl| decl.identifier.as_str())
+        .collect();
+    let declared: HashSet<String> = data
+        .data_specification()
+        .sort_declarations
+        .iter()
+        .map(|decl| decl.identifier.clone())
+        .filter(|name| !system.contains(name.as_str()))
+        .collect();
+
+    let sorts = collect_context_sorts(expressions, std::iter::empty())
+        .iter()
+        .map(raise_sort)
+        .filter(|sort| !mentions_system_internal_sort(sort, &declared))
+        .collect();
+    data.add_context_sorts(sorts)
 }
 
 /// Returns true when `sort` names a system internal sort, whose name starts with `@` and is not one

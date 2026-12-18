@@ -65,9 +65,11 @@ pub(crate) fn nonempty_sorts(spec: &UntypedDataSpecification) -> HashSet<SortId>
 
 #[cfg(test)]
 mod tests {
+    use merc_syntax::SourceMap;
     use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
+    use crate::NumberEncoding;
     use crate::WellTypedError;
 
     #[test]
@@ -105,5 +107,29 @@ mod tests {
         // unconstrained and assumed non-empty, so `E` is non-empty here.
         let spec = UntypedDataSpecification::parse("sort D;\n     E;\ncons c: D -> E;").unwrap();
         DataSpecification::from_untyped(spec).expect("a constructor over an abstract argument sort is non-empty");
+    }
+
+    /// A structured sort without a base case is empty, unless another constructor makes it
+    /// non-empty. Only the check of a complete specification rejects an empty sort.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_struct_is_nonempty_because_of_a_separate_constructor() {
+        let parse = |text: &str| UntypedDataSpecification::parse(text).unwrap();
+
+        DataSpecification::from_untyped(parse("sort D = struct c(D); cons e: D;"))
+            .expect("the constructor e makes D non-empty");
+
+        let empty = "sort D = struct c(D);";
+        assert!(matches!(
+            DataSpecification::from_untyped(parse(empty)),
+            Err(WellTypedError::EmptySort { .. })
+        ));
+        DataSpecification::with_context_sorts(
+            parse(empty),
+            Vec::new(),
+            NumberEncoding::default(),
+            &mut SourceMap::new(),
+        )
+        .expect("the constructors can be declared elsewhere");
     }
 }

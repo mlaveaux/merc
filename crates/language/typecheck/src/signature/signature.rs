@@ -145,7 +145,7 @@ fn compute_signature(ctx: &mut TypeCheckContext, spec: &UntypedDataSpecification
 }
 
 /// Checks and collects `decl_spec`'s own constructor/mapping declarations into `signature`,
-/// running every signature-level well-typedness rule of Definition 15.1.5/15.1.7 `is_well_typed`
+/// running every signature-level well-typedness rule of Definition 15.1.5/15.1.7 `check_nonempty_sorts`
 /// doesn't already cover post-normalization:
 ///
 /// - no product sort outside a function domain,

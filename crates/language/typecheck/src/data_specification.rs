@@ -36,6 +36,7 @@ use crate::build_signature;
 use crate::check_aliases;
 use crate::check_equation_well_formedness;
 use crate::check_no_system_function_redeclaration;
+use crate::check_nonempty_sorts;
 use crate::check_products_within_domains;
 use crate::check_system_specification;
 use crate::desugar_structured_sorts;
@@ -44,10 +45,10 @@ use crate::function_update_arities;
 use crate::hoist_anonymous_structs;
 use crate::infer_expression;
 use crate::is_basic_sort_name;
-use crate::is_well_typed;
 use crate::lower_data_expr;
 use crate::lower_data_expressions;
 use crate::normalize_sorts;
+use crate::normalize_sorts_against;
 use crate::resolve_data_expr_variables;
 use crate::resolve_data_specification_variables;
 use crate::resolve_sort;
@@ -61,6 +62,13 @@ use crate::typecheck_function_update_template;
 use crate::typecheck_system_equations;
 use crate::typecheck_templates;
 use crate::typing_info;
+
+/// Whether a syntactically empty sort is an error.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EmptySorts {
+    Allowed,
+    Rejected,
+}
 
 /// A type checked and well-typed data specification.
 ///
@@ -108,7 +116,7 @@ impl DataSpecification {
         encoding: NumberEncoding,
         sources: &mut SourceMap,
     ) -> Result<Self, WellTypedError> {
-        Self::with_context_sorts(spec, Vec::new(), encoding, sources)
+        Self::build(spec, Vec::new(), encoding, sources, EmptySorts::Rejected)
     }
 
     /// As [`Self::from_untyped_with`], but the system-defined part also covers `context_sorts`, as
@@ -125,17 +133,32 @@ impl DataSpecification {
     ///   a sort that occurs in a declaration of `spec` (mCRL2 book, Appendix B). The context sorts
     ///   are normalised against the aliases of `spec` like its declarations, so an alias name in
     ///   a context sort gives the same instances as the sort it stands for.
+    /// - `spec` may have sorts that are syntactically empty (mCRL2 book, Definition 15.1.7): the
+    ///   constructors that make a sort non-empty may be declared outside `spec`, as for a
+    ///   specification that is read from a file.
     ///
     /// # Errors
     ///
-    /// As [`Self::from_untyped_with`], and also when a sort of `context_sorts` names a sort that is
-    /// neither declared in `spec` nor a system sort, or contains an inline structured sort, which
-    /// has no name to be referred to by.
+    /// As [`Self::from_untyped_with`], except for an empty sort, and also when a sort of
+    /// `context_sorts` names a sort that is neither declared in `spec` nor a system sort, or
+    /// contains an inline structured sort, which has no name to be referred to by.
     pub fn with_context_sorts(
+        spec: UntypedDataSpecification,
+        context_sorts: Vec<SortExpression>,
+        encoding: NumberEncoding,
+        sources: &mut SourceMap,
+    ) -> Result<Self, WellTypedError> {
+        Self::build(spec, context_sorts, encoding, sources, EmptySorts::Allowed)
+    }
+
+    /// Type checks `spec` with `context_sorts`, see [`Self::with_context_sorts`], where `empty_sorts`
+    /// says whether a syntactically empty sort is an error.
+    fn build(
         mut spec: UntypedDataSpecification,
         context_sorts: Vec<SortExpression>,
         encoding: NumberEncoding,
         sources: &mut SourceMap,
+        empty_sorts: EmptySorts,
     ) -> Result<Self, WellTypedError> {
         debug!(
             "starting on {} sort, {} constructor, {} map and {} equation declaration(s)",
@@ -182,17 +205,7 @@ impl DataSpecification {
         let sorts = resolve_sort_ids(&mut spec)?;
         debug!("resolved {} sort name(s)", sorts.len());
 
-        let mut context_sorts = context_sorts
-            .iter()
-            .map(|sort| {
-                if find_anonymous_struct(sort).is_some() {
-                    return Err(WellTypedError::Custom(
-                        format!("The context sort {sort} contains an unnamed structured sort").into(),
-                    ));
-                }
-                resolve_sort_id(&flatten_function_sorts(sort), &sorts)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut context_sorts = resolve_context_sorts(&context_sorts, &sorts)?;
 
         // Resolve the same sort names in `system` as were resolved in `spec`.
         apply_sorts_in_spec(&mut system, |sort| resolve_sort_id(sort, &sorts))?;
@@ -246,7 +259,10 @@ impl DataSpecification {
         debug!("normalized alias indirection");
 
         // Additional well-typedness checks over the normalized spec.
-        is_well_typed(&spec)?;
+        check_equation_well_formedness(&spec)?;
+        if empty_sorts == EmptySorts::Rejected {
+            check_nonempty_sorts(&spec)?;
+        }
         debug!("well-typedness checks passed");
 
         // Lower the built-in operator nodes in the user equations to named
@@ -318,8 +334,8 @@ impl DataSpecification {
         // Ties every system equation's own variable occurrences to its `var`-block declaration.
         resolve_data_specification_variables(&mut system);
 
-        // A sanity net over the generated content, cannot use is_well_typed
-        // directly.
+        // A sanity net over the generated content, where an empty sort is not
+        // an error.
         check_system_specification(&spec, &system)?;
         check_equation_well_formedness(&system)?;
         debug!(
@@ -349,6 +365,35 @@ impl DataSpecification {
             sort_references,
             declaration_index,
         })
+    }
+
+    /// Adds `sorts` to the context sorts of this specification, for terms that are used together with
+    /// it but are only known after it is type checked, such as an expression given to
+    /// [`Self::typecheck_expression`].
+    ///
+    /// # Postconditions
+    ///
+    /// - The specification is as if [`Self::with_context_sorts`] had also been given `sorts` (mCRL2
+    ///   book, Appendix B). Its declarations and existing typings are unchanged.
+    ///
+    /// # Errors
+    ///
+    /// When a sort of `sorts` names a sort that is neither declared nor a system sort, or contains
+    /// an inline structured sort. The context sorts are then unchanged.
+    pub fn add_context_sorts(&mut self, sorts: Vec<SortExpression>) -> Result<(), WellTypedError> {
+        let mut added = resolve_context_sorts(&sorts, &self.sorts)?;
+        normalize_sorts_against(&self.spec, &mut added);
+
+        for arity in function_update_arities(&self.spec, &added) {
+            typecheck_function_update_template(&mut self.context, &mut SourceMap::new(), arity)?;
+        }
+
+        for sort in added {
+            if !self.context_sorts.contains(&sort) {
+                self.context_sorts.push(sort);
+            }
+        }
+        Ok(())
     }
 
     /// The number encoding this specification was built with.
@@ -643,6 +688,27 @@ impl fmt::Display for TypedDataSpecification<'_> {
 
         Ok(())
     }
+}
+
+/// Flattens the function sorts of the context sorts `sorts` and resolves their names against the
+/// `declared` sorts.
+///
+/// Fails when a name is not declared, or when a sort contains an inline structured sort.
+fn resolve_context_sorts(
+    sorts: &[SortExpression],
+    declared: &IndexedSet<String>,
+) -> Result<Vec<SortExpression>, WellTypedError> {
+    sorts
+        .iter()
+        .map(|sort| {
+            if find_anonymous_struct(sort).is_some() {
+                return Err(WellTypedError::Custom(
+                    format!("The context sort {sort} contains an unnamed structured sort").into(),
+                ));
+            }
+            resolve_sort_id(&flatten_function_sorts(sort), declared)
+        })
+        .collect()
 }
 
 /// Returns the target sort of a sort expression, i.e. the range of a function
