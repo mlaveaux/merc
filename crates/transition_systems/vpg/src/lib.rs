@@ -22,6 +22,7 @@ pub(crate) use feature_transition_system::FeatureTransitionSystem;
 pub(crate) use feature_transition_system::FeaturedLabel;
 pub(crate) use parity_games::AsGraph;
 pub(crate) use parity_games::Edge;
+pub(crate) use parity_games::Features;
 pub(crate) use parity_games::IOError;
 pub(crate) use parity_games::Pred;
 pub(crate) use parity_games::Predecessors;

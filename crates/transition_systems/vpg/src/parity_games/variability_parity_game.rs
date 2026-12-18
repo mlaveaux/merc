@@ -20,6 +20,48 @@ use crate::PlayerVec;
 use crate::Priority;
 use crate::VertexIndex;
 
+/// The features of a variability parity game: the variables of its configurations, in the order of their bits in a
+/// configuration, and the name of every variable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Features {
+    /// Invariant: has the same length as `names`.
+    variables: Vec<VarNo>,
+    names: Vec<String>,
+}
+
+impl Features {
+    /// Creates the features where `names[i]` is the name of `variables[i]`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the number of variables and names differ.
+    pub fn new(variables: Vec<VarNo>, names: Vec<String>) -> Self {
+        assert_eq!(variables.len(), names.len(), "Every variable should have a name");
+        Self { variables, names }
+    }
+
+    /// Adds a variable to `backend` for every name.
+    pub fn add_to<B: BddBackend>(backend: &B, names: Vec<String>) -> Result<Self, MercError> {
+        let variables = backend.add_vars(names.clone())?.collect();
+        Ok(Self::new(variables, names))
+    }
+
+    /// Returns the names `f0`, `f1`, ... for `amount` features of which the names are not known.
+    pub fn default_names(amount: usize) -> Vec<String> {
+        (0..amount).map(|i| format!("f{i}")).collect()
+    }
+
+    /// Returns the variables, in the order of their bits in a configuration, see [`BddBackend::add_vars`].
+    pub fn variables(&self) -> &Vec<VarNo> {
+        &self.variables
+    }
+
+    /// Returns the names, in the order of [`Self::variables`].
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+}
+
 /// A variability parity game is an extension of a parity game where each edge is
 /// associated with a BDD function representing the configurations in which the
 /// edge is enabled.
@@ -40,9 +82,8 @@ pub struct VariabilityParityGame<B: BddBackend = OxiddBddBackend> {
     /// The overall configurations for the variability parity game.
     configuration: B::Bdd,
 
-    /// The variables of the configurations, in the order of their bits in a configuration, see
-    /// [`BddBackend::add_vars`].
-    variables: Vec<VarNo>,
+    /// The features over which the configurations are defined.
+    features: Features,
 
     /// Every edge has an associated BDD function representing the configurations
     /// in which the edge is enabled.
@@ -60,7 +101,7 @@ impl<B: BddBackend> VariabilityParityGame<B> {
         owner: PlayerVec,
         priority: ByteCompressedVec<Priority>,
         configuration: B::Bdd,
-        variables: Vec<VarNo>,
+        features: Features,
         mut edges: F,
     ) -> Self
     where
@@ -128,7 +169,7 @@ impl<B: BddBackend> VariabilityParityGame<B> {
             backend.clone(),
             ParityGame::new(initial_vertex, owner, priority, vertices, edges_to),
             configuration,
-            variables,
+            features,
             edges_configuration,
         )
     }
@@ -138,14 +179,14 @@ impl<B: BddBackend> VariabilityParityGame<B> {
         backend: B,
         parity_game: ParityGame,
         configuration: B::Bdd,
-        variables: Vec<VarNo>,
+        features: Features,
         edges_configuration: Vec<B::Bdd>,
     ) -> Self {
         let result = Self {
             backend,
             game: parity_game,
             configuration,
-            variables,
+            features,
             edges_configuration,
         };
         result.assert_consistent();
@@ -197,7 +238,12 @@ impl<B: BddBackend> VariabilityParityGame<B> {
 
     /// Returns the variables of the configurations, in the order of their bits in a configuration.
     pub fn variables(&self) -> &Vec<VarNo> {
-        &self.variables
+        self.features.variables()
+    }
+
+    /// Returns the features over which the configurations are defined.
+    pub fn features(&self) -> &Features {
+        &self.features
     }
 
     /// Returns the owners of the vertices in the variability parity game.
@@ -267,7 +313,7 @@ impl<B: BddBackend> fmt::Display for VariabilityParityGame<B> {
         writeln!(
             f,
             "Configuration BDD: {}",
-            FormatConfigSet::new(&self.backend, self.configuration(), &self.variables)
+            FormatConfigSet::new(&self.backend, self.configuration(), self.variables())
         )?;
 
         for v in self.iter_vertices() {
@@ -288,7 +334,7 @@ impl<B: BddBackend> fmt::Display for VariabilityParityGame<B> {
                     f,
                     "(v{}, {})",
                     edge.to(),
-                    FormatConfigSet::new(&self.backend, edge.label(), &self.variables)
+                    FormatConfigSet::new(&self.backend, edge.label(), self.variables())
                 )?;
                 first = false;
             }

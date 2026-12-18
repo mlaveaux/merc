@@ -13,6 +13,7 @@ use merc_utilities::MercError;
 
 use crate::FeatureDiagram;
 use crate::FeatureTransitionSystem;
+use crate::Features;
 use crate::Translation;
 use crate::VariabilityParityGame;
 use crate::VertexIndex;
@@ -77,7 +78,10 @@ pub fn translate_vpg<B: BddBackend>(
     )?;
 
     // The bits of the configurations of the game are those of the feature diagram.
-    let variables = feature_diagram.variables().to_vec();
+    let features = Features::new(
+        feature_diagram.variables().to_vec(),
+        feature_diagram.feature_names().to_vec(),
+    );
 
     let vertices = algorithm.vertices();
     let result = VariabilityParityGame::from_edges(
@@ -86,7 +90,7 @@ pub fn translate_vpg<B: BddBackend>(
         vertices.iter().map(|vertex| vertex.0).collect(),
         ByteCompressedVec::with_iter(vertices.iter().map(|vertex| vertex.1)),
         feature_diagram.configuration().clone(),
-        variables,
+        features,
         || algorithm.edges().iter().cloned(),
     );
 
@@ -161,6 +165,7 @@ mod tests {
             vpg.variables() == fd.variables(),
             "The game should have the variables of the feature diagram"
         );
+        assert_eq!(vpg.features().names(), fd.feature_names());
         assert!(
             compute_reachable(&vpg).1.iter().all(|v| v.is_some()),
             "All vertices should be reachable from the initial vertex"

@@ -37,7 +37,57 @@ let parity_game = read_pg(b"parity 3;
 let (_solution, _strategy) = solve_zielonka(&parity_game, false);
 ```
 
+### Variability parity game (`.vpg`)
+
+The game can be written with `write_vpg` and read with `read_vpg`. The format
+extends PGSolver's `.pg` with headers for the features and the valid
+configurations, and with the configurations of every edge:
+
+```text
+game   ::= ('features' <name> (',' <name>)* ';')?
+           'confs' set ';'
+           'parity' <number of vertices> ';' vertex*
+vertex ::= <index> <priority> <owner> edge (',' edge)* ';'
+edge   ::= <index> | <index> '|' set
+set    ::= (cube ('+' cube)*)?
+cube   ::= ('0' | '1' | '-')+
+```
+
+Each header and each vertex is on a line of its own. The owner is `0` for even
+and `1` for odd, the highest priority that occurs infinitely often determines
+the winner, and vertex 0 is the initial vertex. Vertex names, which `.pg`
+allows, are not supported.
+
+A set is a union of cubes, and a cube has one character per feature, in the order
+of the `features` header: selected (`1`), not selected (`0`) or either (`-`). The
+union of no cubes is the empty set, so `confs ;` means that there are no valid
+configurations, and the edge `3|` is never enabled. An edge without `|` is
+enabled for all configurations. If the `features` header is missing then the
+number of features is the length of the first cube of `confs`, and they are named
+`f0`, `f1`, and so on.
+
+The following game has the two features and the valid products of the feature
+diagram above:
+
+```text
+features Dollar,Euro;
+confs 1-+01;
+parity 2;
+0 0 0 0|-0,1|-1;
+1 1 1 1|--;
+```
+
 ## Changelog
+
+### Unreleased
+
+Edges of a `.vpg` file with the empty configuration set are now read as never
+enabled, instead of enabled for all configurations.
+
+The `.vpg` format has a `features` header with the names of the features, so that
+games without valid configurations can be read as well. Files without this header
+can still be read, but earlier versions cannot read files that have it. Cubes that
+are shorter than the number of features are now rejected.
 
 ### 3.0.0
 

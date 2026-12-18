@@ -73,5 +73,5 @@ pub fn make_vpg_total<B: BddBackend>(vpg: &VariabilityParityGame<B>) -> Result<V
         builder.add_edge(node, universe.clone(), node);
     }
 
-    Ok(builder.finish(backend, vpg.configuration().clone(), vpg.variables().clone(), false))
+    Ok(builder.finish(backend, vpg.configuration().clone(), vpg.features().clone(), false))
 }

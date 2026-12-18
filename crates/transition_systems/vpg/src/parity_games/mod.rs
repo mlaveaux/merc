@@ -46,6 +46,7 @@ pub use solitaire_game::PrioSubgame;
 pub use solitaire_game::Subgame;
 pub use solitaire_game::solve_solitaire_game;
 pub use variability_make_total::make_vpg_total;
+pub use variability_parity_game::Features;
 pub use variability_parity_game::VariabilityParityGame;
 pub use variability_predecessors::VariabilityPredecessors;
 pub use vertex_labels::VertexLabels;

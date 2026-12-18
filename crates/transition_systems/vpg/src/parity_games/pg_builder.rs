@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
+use crate::Features;
 use merc_collections::ByteCompressedVec;
 use merc_collections::CompressedEntry;
 use merc_collections::DedupOutcome;
 use merc_collections::dedup_by_bucket;
 use merc_symbolic::BddBackend;
-use oxidd::VarNo;
 
 use crate::ParityGame;
 use crate::Player;
@@ -308,7 +308,7 @@ impl<B: BddBackend> VariabilityParityGameBuilder<B> {
         mut self,
         backend: &B,
         configuration: B::Bdd,
-        variables: Vec<VarNo>,
+        features: Features,
         remove_duplicates: bool,
     ) -> VariabilityParityGame<B> {
         if remove_duplicates {
@@ -334,7 +334,7 @@ impl<B: BddBackend> VariabilityParityGameBuilder<B> {
             owners,
             priorities,
             configuration,
-            variables,
+            features,
             || {
                 edges_from
                     .iter()
@@ -420,8 +420,8 @@ mod tests {
     use merc_symbolic::BddBackend;
     use merc_symbolic::random_bdd;
     use merc_utilities::random_test;
-    use oxidd::VarNo;
 
+    use crate::Features;
     use crate::PG;
     use crate::ParityGameBuilder;
     use crate::Player;
@@ -464,11 +464,12 @@ mod tests {
 
     fn check_random_variability_remove_duplicates<B: BddBackend>(new_bdd_backend: fn() -> B) {
         let backend = &new_bdd_backend();
-        let numbers: Vec<VarNo> = backend
-            .add_vars(vec!["a".into(), "b".into(), "c".into()])
-            .unwrap()
+        let features = Features::add_to(backend, vec!["a".into(), "b".into(), "c".into()]).unwrap();
+        let variables: Vec<B::Bdd> = features
+            .variables()
+            .iter()
+            .map(|&var| backend.var(var).unwrap())
             .collect();
-        let variables: Vec<B::Bdd> = numbers.iter().map(|&var| backend.var(var).unwrap()).collect();
 
         random_test(20, |rng| {
             let num_of_vertices = rng.random_range(1..15);
@@ -486,7 +487,7 @@ mod tests {
             }
 
             let configuration = random_bdd(backend, rng, &variables, 5).unwrap();
-            let game = builder.finish(backend, configuration, numbers.clone(), true);
+            let game = builder.finish(backend, configuration, features.clone(), true);
 
             for vertex in game.iter_vertices() {
                 let targets: Vec<_> = game.outgoing_edges(vertex).map(|e| e.to()).collect();
@@ -502,9 +503,9 @@ mod tests {
     /// not just deduplicated down to an arbitrary survivor.
     fn check_variability_remove_duplicates_merges_configurations<B: BddBackend>(new_bdd_backend: fn() -> B) {
         let backend = &new_bdd_backend();
-        let vars = backend.add_vars(vec!["a".into(), "b".into()]).unwrap();
-        let a = backend.var(vars.start).unwrap();
-        let b = backend.var(vars.start + 1).unwrap();
+        let features = Features::add_to(backend, vec!["a".into(), "b".into()]).unwrap();
+        let a = backend.var(features.variables()[0]).unwrap();
+        let b = backend.var(features.variables()[1]).unwrap();
 
         let mut builder = VariabilityParityGameBuilder::with_capacity(VertexIndex::new(0), 2);
         builder.add_vertex(VertexIndex::new(0), Player::Even, Priority::new(0));
@@ -516,7 +517,7 @@ mod tests {
         builder.add_edge(VertexIndex::new(0), b.clone(), VertexIndex::new(1));
 
         let expected = backend.or(&a, &b).unwrap();
-        let game = builder.finish(backend, expected.clone(), vars.collect(), true);
+        let game = builder.finish(backend, expected.clone(), features, true);
 
         let edges: Vec<_> = game.outgoing_edges(VertexIndex::new(0)).collect();
         assert_eq!(edges.len(), 1, "Duplicate edges should merge into a single edge");

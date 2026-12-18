@@ -13,9 +13,9 @@ use merc_symbolic::BddBackend;
 use merc_symbolic::random_bdd;
 #[cfg(test)]
 use merc_utilities::MercError;
-#[cfg(test)]
-use oxidd::VarNo;
 
+#[cfg(test)]
+use crate::Features;
 #[cfg(test)]
 use crate::PG;
 #[cfg(test)]
@@ -68,10 +68,9 @@ pub(crate) fn random_variability_parity_game<B: BddBackend, R: Rng>(
     let pg = random_parity_game(rng, make_total, num_of_vertices, num_of_priorities, outdegree);
 
     // Create random feature variables.
-    let numbers: Vec<VarNo> = backend
-        .add_vars((0..number_of_variables).map(|i| format!("f{i}")).collect())?
-        .collect();
-    let variables = numbers
+    let features = Features::add_to(backend, Features::default_names(number_of_variables as usize))?;
+    let variables = features
+        .variables()
         .iter()
         .map(|&var| backend.var(var))
         .collect::<Result<Vec<_>, _>>()?;
@@ -85,7 +84,7 @@ pub(crate) fn random_variability_parity_game<B: BddBackend, R: Rng>(
         edges_configuration.push(random_bdd(backend, rng, &variables, 10)?);
     }
 
-    let result = VariabilityParityGame::new(backend.clone(), pg, configuration, numbers, edges_configuration);
+    let result = VariabilityParityGame::new(backend.clone(), pg, configuration, features, edges_configuration);
 
     if make_total {
         make_vpg_total(&result)
