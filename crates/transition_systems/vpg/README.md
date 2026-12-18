@@ -4,8 +4,8 @@
 This crate provides functionality for working with (variability) parity games.
 This includes reading and writing for parity games in the
 [PGSolver](https://github.com/tcsprojects/pgsolver) `.pg` format. For
-variability parity games this format is extended with feature configurations
-encoded as BDDs on the edges, with a corresponding `.vpg` format. These games
+variability parity games this format is extended with the set of feature
+configurations for which each edge is enabled, in a corresponding `.vpg` format. These games
 can be solved using Zielonka's recursive algorithm, displayed in
 [Graphviz](https://graphviz.org/) `DOT` format and generated from modal
 mu-calculus formulas.
@@ -35,6 +35,123 @@ let parity_game = read_pg(b"parity 3;
 
 // Solve the game, produces a full solution for all vertices.
 let (_solution, _strategy) = solve_zielonka(&parity_game, false);
+```
+
+## Family-based model checking
+
+A *feature transition system* (FTS) describes a family of products in a single
+transition system: every transition carries a *feature expression*, a boolean
+function over the features, and a product has exactly the transitions whose
+expression it satisfies. Given a feature diagram, an FTS and a modal
+mu-calculus formula, `translate_vpg` generates one variability parity game for
+all products. A product satisfies the formula iff player even wins the initial
+vertex, vertex 0, for the configuration of that product.
+
+### Feature expressions
+
+Feature expressions are written as binary decision diagrams, in both the feature
+diagram and the FTS:
+
+```text
+expr ::= 'tt' | 'ff' | 'node' '(' feature ',' expr ',' expr ')'
+```
+
+Here `tt` and `ff` are true and false, and `node(f, x, y)` means "if feature `f`
+is selected then `x`, else `y`". So `node(f, tt, ff)` requires `f`, `node(f, ff,
+tt)` excludes it, and `node(f, node(g, tt, ff), ff)` requires both `f` and `g`.
+Every feature must be declared in the feature diagram. The expression need not
+be ordered or reduced. There are no other operators: a conjunction or negation
+must be expanded into nodes first. In an mCRL2 specification this corresponds to
+the following sort, where `Feature` enumerates the features:
+
+```text
+sort Feature = struct Dollar | Euro;
+     FExpr = struct tt | ff | node(Feature, FExpr, FExpr);
+```
+
+### Feature diagram (`.fd`)
+
+A feature diagram is a text file of two lines. The first declares the features,
+separated by commas. The second is a feature expression that describes the valid
+products. Further lines are ignored. This example has two features, of which at
+least one must be selected:
+
+```text
+Dollar,Euro
+node(Dollar, tt, node(Euro, tt, ff))
+```
+
+### Feature transition system (`.aut`)
+
+An FTS is a labelled transition system in the
+[Aldebaran](https://cadp.inria.fr/man/aut.html) `.aut` format, where the
+argument of the action is the feature expression of the transition:
+
+```text
+des (0, 3, 2)
+(0, "insert(tt)", 1)
+(1, "coffee(node(Dollar, tt, ff))", 0)
+(1, "tea(node(Euro, tt, ff))", 0)
+```
+
+ - A label is a single action. Multi-actions such as `a|b` are rejected.
+ - An action without arguments, and the internal action `i`, is enabled for all
+   products.
+ - Only the first argument is read. Actions cannot carry other data, since all
+   arguments are removed before labels are matched against the formula. Encode
+   data in the action name instead, such as `insert_5(tt)`.
+
+### Modal formulas
+
+Formulas use the mCRL2 syntax, without quantifiers. Write actions without their
+feature expression: `<tea>true` matches the label `tea(node(Euro, tt, ff))`,
+whereas `<tea(tt)>true` is rejected. A warning is logged for an action that does
+not occur in the FTS. Declaring the actions with `act` is
+optional. If any action is declared then all actions of the formula must be,
+without arguments.
+
+### Translating and solving
+
+The `merc-vpg` tool translates and solves from the command line:
+
+```bash
+merc-vpg translate-vpg machine.fd machine.aut formula.mcf machine.vpg
+merc-vpg solve machine.vpg
+```
+
+The same from Rust, for the files above:
+
+```rust
+use merc_symbolic::BddOps;
+use merc_syntax::UntypedStateFrmSpec;
+use merc_vpg::FeatureDiagram;
+use merc_vpg::VertexIndex;
+use merc_vpg::VpgSolver;
+use merc_vpg::read_fts;
+use merc_vpg::solve_variability_zielonka;
+use merc_vpg::translate_vpg;
+
+let diagram = b"Dollar,Euro
+node(Dollar, tt, node(Euro, tt, ff))
+";
+let machine = br#"des (0, 3, 2)
+(0, "insert(tt)", 1)
+(1, "coffee(node(Dollar, tt, ff))", 0)
+(1, "tea(node(Euro, tt, ff))", 0)
+"#;
+
+let backend = oxidd::bdd::new_manager(1024, 1024, 1);
+let diagram = FeatureDiagram::from_reader(&backend, diagram as &[u8]).unwrap();
+let fts = read_fts(&backend, machine as &[u8], diagram.features().clone()).unwrap();
+let formula = UntypedStateFrmSpec::parse("[insert]<tea>true").unwrap();
+
+let game = translate_vpg(&backend, &fts, &diagram, formula).unwrap();
+let [even, _odd] = solve_variability_zielonka(&game, VpgSolver::Family, false).unwrap();
+
+// The formula holds for exactly the valid products that have the feature Euro.
+let euro = &diagram.features()["Euro"];
+let expected = backend.and(diagram.configuration(), euro).unwrap();
+assert!(even[VertexIndex::new(0)] == expected);
 ```
 
 ### Variability parity game (`.vpg`)
@@ -81,8 +198,14 @@ parity 2;
 
 ### Unreleased
 
-Edges of a `.vpg` file with the empty configuration set are now read as never
-enabled, instead of enabled for all configurations.
+`translate_vpg` now supports all regular formulas in modalities, as `translate`
+already did. It rejects formulas in which an action has arguments, which never
+matched a transition.
+
+Fixed the translation of a choice in a box modality, which was translated to a
+disjunction, and of `R+` where `R` contains a sequence or iteration, which
+resulted in a panic. Edges of a `.vpg` file with the empty configuration set are
+now read as never enabled, instead of enabled for all configurations.
 
 The `.vpg` format has a `features` header with the names of the features, so that
 games without valid configurations can be read as well. Files without this header

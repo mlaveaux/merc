@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use log::debug;
 use merc_lts::TransitionLabel;
 
@@ -6,8 +8,13 @@ use merc_formula::FormulaType;
 use merc_formula::ModalSpecification;
 use merc_lts::LTS;
 use merc_symbolic::BddBackend;
+use merc_syntax::ActFrmKind;
 use merc_syntax::Action;
 use merc_syntax::MultiAction;
+use merc_syntax::RegFrmKind;
+use merc_syntax::StateFrm;
+use merc_syntax::StateFrmKind;
+use merc_syntax::Traverse;
 use merc_syntax::UntypedStateFrmSpec;
 use merc_syntax::fresh_state_var_generator;
 use merc_utilities::MercError;
@@ -38,7 +45,7 @@ use crate::warn_unknown_action_labels;
 ///
 /// # Errors
 ///
-/// Returns an error if `spec` does not type check.
+/// Returns an error if an action in `spec` has arguments, or if `spec` does not type check.
 ///
 /// # Panics
 ///
@@ -67,6 +74,8 @@ pub fn translate_vpg<B: BddBackend>(
         .iter()
         .map(strip_feature_configuration_from_multi_action)
         .collect();
+
+    check_actions_without_arguments(&spec.formula)?;
 
     let mut identifier_generator = fresh_state_var_generator(&spec.formula);
     spec.formula = translate_regular_formulas(spec.formula, &mut identifier_generator);
@@ -133,6 +142,40 @@ pub fn translate_vpg<B: BddBackend>(
     Ok(total_result)
 }
 
+/// Returns an error if an action in the formula has arguments. Such an action matches no label, since the arguments of
+/// the labels are removed.
+fn check_actions_without_arguments(formula: &StateFrm) -> Result<(), MercError> {
+    let action = formula.visit(|formula| {
+        let StateFrmKind::Modality { formula, .. } = &formula.node else {
+            return ControlFlow::Continue(());
+        };
+
+        let action = formula.visit(|formula| {
+            let RegFrmKind::Action(formula) = &formula.node else {
+                return ControlFlow::Continue(());
+            };
+
+            let action = formula.visit(|formula| match &formula.node {
+                ActFrmKind::MultAct(action) if action.actions.iter().any(|action| !action.args.is_empty()) => {
+                    ControlFlow::Break(action.clone())
+                }
+                _ => ControlFlow::Continue(()),
+            });
+            action.map_or(ControlFlow::Continue(()), ControlFlow::Break)
+        });
+        action.map_or(ControlFlow::Continue(()), ControlFlow::Break)
+    });
+
+    match action {
+        Some(action) => Err(format!(
+            "The action \"{action}\" in the formula has arguments, but the arguments of the actions in a feature \
+             transition system are feature expressions, which cannot be matched"
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
+
 /// Removes the BDD information from the multi-action, i.e., only keeps the action labels.
 fn strip_feature_configuration_from_multi_action(multi_action: &MultiAction) -> MultiAction {
     MultiAction {
@@ -172,7 +215,34 @@ mod tests {
     bdd_backend_tests!(
         test_vpg_running_example => check_vpg_running_example,
         test_random_translate_vpg_regular_formulas => check_random_translate_vpg_regular_formulas,
+        test_translate_vpg_rejects_arguments => check_translate_vpg_rejects_arguments,
     );
+
+    /// An action with arguments is rejected wherever it occurs, with or without a declaration.
+    fn check_translate_vpg_rejects_arguments<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
+        let diagram = FeatureDiagram::from_reader(backend, b"p\ntt\n" as &[u8]).unwrap();
+        let aut = b"des (0, 1, 1)\n(0, \"a(tt)\", 0)\n" as &[u8];
+        let fts = read_fts(backend, aut, diagram.features().clone()).unwrap();
+        let translate = |formula: &str| {
+            let spec = UntypedStateFrmSpec::parse(formula).unwrap();
+            translate_vpg(backend, &fts, &diagram, spec).map(|_| ())
+        };
+
+        for formula in [
+            "<a(tt)>true",
+            "nu X. [true* . (!a(tt) && true)]X",
+            "<a>true && [a]<a || a(tt)>true",
+            "act a: Bool; form <a(true)>true;",
+        ] {
+            let error = translate(formula).expect_err("the action has arguments").to_string();
+            assert!(error.contains("has arguments"), "{formula}: {error}");
+        }
+
+        for formula in ["<a>true", "act a; form [true* . a]true;"] {
+            translate(formula).unwrap();
+        }
+    }
 
     /// Player even wins the initial vertex for a product iff the formula holds, according to the semantics of
     /// regular formulas, for the transitions of that product.

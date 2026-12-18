@@ -28,18 +28,25 @@ use merc_syntax::MultiAction;
 use merc_utilities::MercError;
 use oxidd::VarNo;
 
-/// Reads a .aut file as feature transition system by using the associated
-/// feature diagram.
+/// Reads a feature transition system in the `.aut` format, where the first argument of every action is the
+/// feature expression of the transition. The [crate documentation](crate) describes the format.
 ///
 /// # Details
 ///
-/// The action labels of a feature transition system are annotated with a
-/// special `BDD` struct that is defined as:
+/// The `features` map contains the mapping from feature names to their corresponding BDD variable, which *must*
+/// be defined in `backend`. This is usually [`FeatureDiagram::features`].
 ///
-/// > `struct BDD = node(var, true, false) | tt | ff`
+/// Actions without arguments and the internal action are enabled for all products. The labels of the result are
+/// the labels as written in the input, so they still contain their arguments.
 ///
-/// The `features` map contains the mapping from variable names to their
-/// corresponding BDD variable, which *must* be defined in the BDD manager.
+/// # Errors
+///
+/// Returns an error if the input is not a valid `.aut` file, if a label is not an action or consists of multiple
+/// actions, or if a feature expression contains a feature that is not in `features`.
+///
+/// # Panics
+///
+/// Panics if the first argument of an action is not a feature expression.
 pub fn read_fts<B: BddBackend, R: Read>(
     backend: &B,
     reader: R,
@@ -101,7 +108,9 @@ pub fn read_fts<B: BddBackend, R: Read>(
 
 /// Converts the given data expression into a BDD function.
 ///
-/// The input should be a data expression of the shape: expr = node(var, expr, expr) | tt | ff.
+/// The input should be a data expression of the shape `expr = node(var, expr, expr) | tt | ff`, where the second
+/// argument of `node` is the case that `var` is true. Panics on an expression of any other shape, and returns an
+/// error if `var` does not occur in `variables`.
 fn data_expr_to_bdd<B: BddBackend>(
     backend: &B,
     variables: &HashMap<String, B::Bdd>,
@@ -155,15 +164,27 @@ pub struct FeatureDiagram<B: BddBackend = OxiddBddBackend> {
 }
 
 impl<B: BddBackend> FeatureDiagram<B> {
-    /// Reads feature diagram from the input.
+    /// Reads a feature diagram from the input.
     ///
     /// # Details
     ///
-    /// The first line is a list of variable names, separated by commas. The
-    /// second line is the initial configuration, represented as a data
-    /// expression. The variables read from the first line are added to the
-    /// backend after the variables it already has, see [`Self::variables`], so
-    /// several feature diagrams can share one backend.
+    /// The first line is a list of feature names, separated by commas. The
+    /// second line is the set of valid products, represented as a feature
+    /// expression, see the [crate documentation](crate). The features read from
+    /// the first line are added as variables to the backend after the variables
+    /// it already has, see [`Self::variables`], so several feature diagrams can
+    /// share one backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if one of the two lines is missing, if the second line
+    /// cannot be parsed, or if it contains a feature that the first line does
+    /// not declare.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the second line is a data expression that is not a feature
+    /// expression.
     pub fn from_reader<R: Read>(backend: &B, input: R) -> Result<Self, MercError> {
         let input = BufReader::new(input);
         let mut line_iter = input.lines();
@@ -189,12 +210,12 @@ impl<B: BddBackend> FeatureDiagram<B> {
         })
     }
 
-    /// Returns the configuration of the feature diagram.
+    /// Returns the configuration of the feature diagram, i.e., the set of valid products.
     pub fn configuration(&self) -> &B::Bdd {
         &self.configuration
     }
 
-    /// Returns the feature variables used in the feature diagram.
+    /// Returns the mapping from feature names to their BDD variables.
     pub fn features(&self) -> &HashMap<String, B::Bdd> {
         &self.features
     }
