@@ -9,6 +9,7 @@ use merc_symbolic::BddBackend;
 use merc_syntax::Action;
 use merc_syntax::MultiAction;
 use merc_syntax::UntypedStateFrmSpec;
+use merc_syntax::fresh_state_var_generator;
 use merc_utilities::MercError;
 
 use crate::FeatureDiagram;
@@ -19,20 +20,34 @@ use crate::VariabilityParityGame;
 use crate::VertexIndex;
 use crate::compute_reachable;
 use crate::make_vpg_total;
+use crate::translate::translate_regular_formulas;
 use crate::warn_unknown_action_labels;
 
-/// Type checks `spec` and translates it against `fts` into a variability parity game. `spec`'s own
-/// `act` declarations are optional, as in [`crate::translate()`]; unlike that function, there's no
-/// desugaring step first, since regular-expression modalities (`*`/`+`) are not supported here.
+/// Type checks `spec` (first desugaring regular formulas in modalities) and translates it against `fts` into a total variability parity game, in which player even
+/// wins the initial vertex for exactly the products that satisfy the formula.
 ///
+/// # Details
+///
+/// The `features` with which `fts` was read must be those of `feature_diagram`, see [`FeatureDiagram::features`].
 /// The configuration of the game is the one of `feature_diagram`, and its feature variables are
 /// [`FeatureDiagram::variables`]: the backend can hold other variables as well, so they are not assumed to be
 /// the first ones.
+///
+/// The arguments of the actions in `fts` are removed before they are matched, so the actions in `spec` must not have
+/// arguments. The `act` declarations of `spec` are optional, as in [`crate::translate()`].
+///
+/// # Errors
+///
+/// Returns an error if `spec` does not type check.
+///
+/// # Panics
+///
+/// Panics if `spec` contains an operator that is not supported.
 pub fn translate_vpg<B: BddBackend>(
     backend: &B,
     fts: &FeatureTransitionSystem<String, B>,
     feature_diagram: &FeatureDiagram<B>,
-    spec: UntypedStateFrmSpec,
+    mut spec: UntypedStateFrmSpec,
 ) -> Result<VariabilityParityGame<B>, MercError> {
     // Parses all labels into MultiAction once
     let parsed_labels: Result<Vec<MultiAction>, MercError> = fts
@@ -52,6 +67,10 @@ pub fn translate_vpg<B: BddBackend>(
         .iter()
         .map(strip_feature_configuration_from_multi_action)
         .collect();
+
+    let mut identifier_generator = fresh_state_var_generator(&spec.formula);
+    spec.formula = translate_regular_formulas(spec.formula, &mut identifier_generator);
+    debug!("Translated regular formulas: {}", spec.formula);
 
     let checked = ModalSpecification::from_untyped(spec, FormulaType::Bool)?;
     let equation_system = checked.equation_system();
@@ -130,16 +149,74 @@ fn strip_feature_configuration_from_multi_action(multi_action: &MultiAction) -> 
 
 #[cfg(test)]
 mod tests {
+    use oxidd::util::OptBool;
+    use rand::RngExt;
+
     use merc_symbolic::BddBackend;
     use merc_syntax::UntypedStateFrmSpec;
+    use merc_utilities::random_test;
 
     use crate::FeatureDiagram;
+    use crate::VertexIndex;
+    use crate::VpgSolver;
     use crate::compute_reachable;
     use crate::read_fts;
+    use crate::solve_variability_zielonka;
+    use crate::translate::regular_oracle::Modalities;
+    use crate::translate::regular_oracle::Transitions;
+    use crate::translate::regular_oracle::random_transitions;
+    use crate::translate::regular_oracle::to_aut;
     use crate::translate_vpg;
     use merc_symbolic::bdd_backend_tests;
 
-    bdd_backend_tests!(test_vpg_running_example => check_vpg_running_example);
+    bdd_backend_tests!(
+        test_vpg_running_example => check_vpg_running_example,
+        test_random_translate_vpg_regular_formulas => check_random_translate_vpg_regular_formulas,
+    );
+
+    /// Player even wins the initial vertex for a product iff the formula holds, according to the semantics of
+    /// regular formulas, for the transitions of that product.
+    fn check_random_translate_vpg_regular_formulas<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        random_test(100, |rng| {
+            let backend = &new_bdd_backend();
+            let diagram = FeatureDiagram::from_reader(backend, b"p,q\ntt\n" as &[u8]).unwrap();
+
+            // The products for which every transition is enabled, where product `i` has feature p iff bit 0 of `i`
+            // is set, and q iff bit 1 is set.
+            let transitions = random_transitions(rng);
+            let enabled: Vec<[bool; 4]> = transitions.iter().map(|_| rng.random()).collect();
+            let aut = to_aut(&transitions, |i| {
+                let [none, p, q, both] = enabled[i].map(|enabled| if enabled { "tt" } else { "ff" });
+                format!(
+                    "{}(node(p, node(q, {both}, {p}), node(q, {q}, {none})))",
+                    transitions[i].1
+                )
+            });
+            let fts = read_fts(backend, aut.as_bytes(), diagram.features().clone()).unwrap();
+
+            let formula = Modalities::random(rng);
+            let game = translate_vpg(backend, &fts, &diagram, formula.to_spec()).unwrap();
+            let [even, _] = solve_variability_zielonka(&game, VpgSolver::Family, false).unwrap();
+
+            for product in 0..4 {
+                let bits = [OptBool::from(product & 1 != 0), OptBool::from(product & 2 != 0)];
+                let cube = backend.cube(diagram.variables(), &bits).unwrap();
+                let projection: Transitions = transitions
+                    .iter()
+                    .zip(&enabled)
+                    .filter(|(_, enabled)| enabled[product])
+                    .map(|(transition, _)| *transition)
+                    .collect();
+
+                assert_eq!(
+                    backend.intersects(&even[VertexIndex::new(0)], &cube).unwrap(),
+                    formula.holds(&projection),
+                    "{} for product {product} on\n{aut}",
+                    formula.to_spec()
+                );
+            }
+        });
+    }
 
     fn check_vpg_running_example<B: BddBackend>(new_bdd_backend: fn() -> B) {
         let backend = &new_bdd_backend();

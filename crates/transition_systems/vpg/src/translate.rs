@@ -42,10 +42,25 @@ use crate::Priority;
 use crate::VertexIndex;
 use crate::compute_reachable;
 
-/// Type checks `spec` (first desugaring regular-expression modalities) and translates it against
-/// `lts` into a parity game. `spec`'s own `act` declarations are optional: with none, every action
-/// is accepted as a "simple action" — a plain LTS label, matched structurally rather than typed —
-/// see [`merc_formula::ModalSpecification`].
+/// Type checks `spec` (first desugaring regular formulas in modalities) and translates it against
+/// `lts` into a total parity game, in which player even wins the initial vertex iff the initial state
+/// of `lts` satisfies the formula.
+///
+/// # Details
+///
+/// `spec`'s own `act` declarations are optional: with none, every action is accepted as a "simple
+/// action" — a plain LTS label, matched structurally rather than typed — see
+/// [`merc_formula::ModalSpecification`].
+///
+/// The formulas are restricted as in [`crate::translate_vpg`], but the actions can have arguments.
+///
+/// # Errors
+///
+/// Returns an error if a label of `lts` is not a multi-action, or if `spec` does not type check.
+///
+/// # Panics
+///
+/// Panics if `spec` contains an operator that is not supported.
 pub fn translate(
     lts: &LabelledTransitionSystem<String>,
     mut spec: UntypedStateFrmSpec,
@@ -145,7 +160,7 @@ fn warn_unknown_action_labels_in(formula: &StateFrm, labels: &[MultiAction]) {
 /// ```plain
 /// [a*]phi = nu I. [a]I && phi
 /// [a+]phi = [a](nu I. [a]I && phi)
-/// [a+b]phi = [a]phi || [b]phi
+/// [a+b]phi = [a]phi && [b]phi
 /// [a.b]phi = [a][b]phi
 /// ```
 ///
@@ -153,83 +168,56 @@ fn warn_unknown_action_labels_in(formula: &StateFrm, labels: &[MultiAction]) {
 /// ```plain
 /// <a*>phi = mu I. <a>I || phi
 /// <a+>phi = <a>(mu I. <a>I || phi)
+/// <a+b>phi = <a>phi || <b>phi
+/// <a.b>phi = <a><b>phi
 /// ```
-fn translate_regular_formulas(formula: StateFrm, identifier_generator: &mut FreshNameGenerator) -> StateFrm {
+///
+/// Afterwards every modality contains a regular formula that is a single step, see [is_single_step]. A choice
+/// that is already a single step is kept, since splitting it copies `phi`.
+pub(crate) fn translate_regular_formulas(formula: StateFrm, identifier_generator: &mut FreshNameGenerator) -> StateFrm {
     let translated = formula.apply::<Infallible, _>(|subformula| {
-        if let StateFrmKind::Modality {
+        let StateFrmKind::Modality {
             operator,
             formula,
             expr,
         } = &subformula.node
-        {
-            return match &formula.node {
-                merc_syntax::RegFrmKind::Action(_action_frm) => Ok(None),
-                merc_syntax::RegFrmKind::Iteration(reg_frm) => {
-                    // Generate the I equation and replace the regular formula with it.
-                    let iteration_var = identifier_generator.generate("I");
-                    Ok(Some(translate_regular_formulas(
-                        convert_regular_iteration(*operator, reg_frm, iteration_var, operator, expr),
-                        identifier_generator,
-                    )))
-                }
-                merc_syntax::RegFrmKind::Plus(reg_frm) => {
-                    // Generate the I equation and replace the regular formula with it.
-                    let iteration_var = identifier_generator.generate("I");
-                    Ok(Some(
-                        StateFrmKind::Modality {
-                            operator: *operator,
-                            formula: *reg_frm.clone(),
-                            expr: Box::new(translate_regular_formulas(
-                                convert_regular_iteration(*operator, reg_frm, iteration_var, operator, expr),
-                                identifier_generator,
-                            )),
-                        }
-                        .into(),
-                    ))
-                }
-                merc_syntax::RegFrmKind::Sequence { lhs, rhs } => Ok(Some(translate_regular_formulas(
-                    StateFrmKind::Modality {
-                        operator: *operator,
-                        formula: *lhs.clone(),
-                        expr: Box::new(
-                            StateFrmKind::Modality {
-                                operator: *operator,
-                                formula: *rhs.clone(),
-                                expr: expr.clone(),
-                            }
-                            .into(),
-                        ),
-                    }
-                    .into(),
-                    identifier_generator,
-                ))),
-                merc_syntax::RegFrmKind::Choice { lhs, rhs } => Ok(Some(translate_regular_formulas(
-                    StateFrmKind::Binary {
-                        op: StateFrmOp::Disjunction,
-                        lhs: Box::new(
-                            StateFrmKind::Modality {
-                                operator: *operator,
-                                formula: *lhs.clone(),
-                                expr: expr.clone(),
-                            }
-                            .into(),
-                        ),
-                        rhs: Box::new(
-                            StateFrmKind::Modality {
-                                operator: *operator,
-                                formula: *rhs.clone(),
-                                expr: expr.clone(),
-                            }
-                            .into(),
-                        ),
-                    }
-                    .into(),
-                    identifier_generator,
-                ))),
-            };
+        else {
+            return Ok(None);
+        };
+
+        if is_single_step(formula) {
+            return Ok(None);
         }
 
-        Ok(None)
+        let modality = |formula: &RegFrm, expr: StateFrm| -> StateFrm {
+            StateFrmKind::Modality {
+                operator: *operator,
+                formula: formula.clone(),
+                expr: Box::new(expr),
+            }
+            .into()
+        };
+
+        let unfolded = match &formula.node {
+            RegFrmKind::Action(_) => unreachable!("An action formula is a single step"),
+            RegFrmKind::Iteration(inner) => {
+                convert_regular_iteration(*operator, inner, identifier_generator.generate("I"), expr)
+            }
+            RegFrmKind::Plus(inner) => modality(
+                inner,
+                convert_regular_iteration(*operator, inner, identifier_generator.generate("I"), expr),
+            ),
+            RegFrmKind::Sequence { lhs, rhs } => modality(lhs, modality(rhs, *expr.clone())),
+            RegFrmKind::Choice { lhs, rhs } => StateFrmKind::Binary {
+                op: modality_connective(*operator),
+                lhs: Box::new(modality(lhs, *expr.clone())),
+                rhs: Box::new(modality(rhs, *expr.clone())),
+            }
+            .into(),
+        };
+
+        // The regular formulas in the result are strictly smaller, but need not be single steps yet.
+        Ok(Some(translate_regular_formulas(unfolded, identifier_generator)))
     });
 
     match translated {
@@ -238,35 +226,45 @@ fn translate_regular_formulas(formula: StateFrm, identifier_generator: &mut Fres
     }
 }
 
-/// Convert an iteration regular formula to a fixpoint formula
-///
-/// # Details
-///
-/// The `modality` is the modality of the outer formula.
+/// Returns true iff the regular formula is an action formula, or a choice between single steps. These are the
+/// formulas that [match_regular_formula] accepts.
+fn is_single_step(formula: &RegFrm) -> bool {
+    formula
+        .visit::<(), _>(|formula| match &formula.node {
+            RegFrmKind::Action(_) | RegFrmKind::Choice { .. } => ControlFlow::Continue(()),
+            RegFrmKind::Sequence { .. } | RegFrmKind::Iteration(_) | RegFrmKind::Plus(_) => ControlFlow::Break(()),
+        })
+        .is_none()
+}
+
+/// Returns the connective that combines the alternatives of a modality: a box must hold for all of them, a diamond
+/// for at least one.
+fn modality_connective(modality: ModalityOperator) -> StateFrmOp {
+    match modality {
+        ModalityOperator::Box => StateFrmOp::Conjunction,
+        ModalityOperator::Diamond => StateFrmOp::Disjunction,
+    }
+}
+
+/// Converts an iteration `reg_frm*` in a modality over `expr` to a fixpoint formula, which binds `iteration_var`.
 fn convert_regular_iteration(
     modality: ModalityOperator,
     reg_frm: &RegFrm,
     iteration_var: String,
-    operator: &ModalityOperator,
     expr: &StateFrm,
 ) -> StateFrm {
     StateFrmKind::FixedPoint {
-        operator: if modality == ModalityOperator::Box {
-            FixedPointOperator::Greatest
-        } else {
-            FixedPointOperator::Least
+        operator: match modality {
+            ModalityOperator::Box => FixedPointOperator::Greatest,
+            ModalityOperator::Diamond => FixedPointOperator::Least,
         },
         variable: StateVarDecl::new(iteration_var.clone().into(), Vec::new()),
         body: Box::new(
             StateFrmKind::Binary {
-                op: if modality == ModalityOperator::Box {
-                    StateFrmOp::Conjunction
-                } else {
-                    StateFrmOp::Disjunction
-                },
+                op: modality_connective(modality),
                 lhs: Box::new(
                     StateFrmKind::Modality {
-                        operator: *operator,
+                        operator: modality,
                         formula: reg_frm.clone(),
                         expr: Box::new(StateFrmKind::Id(iteration_var.into(), Vec::new()).into()),
                     }
@@ -302,10 +300,10 @@ impl fmt::Display for Formula<'_> {
 /// Implements the translation from (s, Ψ) pairs to VPG vertices and edges.
 /// However, to avoid the complication of merging sub-results we immediately
 /// store the vertices and edges into mutable vectors. Furthermore, to avoid
-/// stack overflows we use a breadth-first search approach with a queue. This
-/// means that during queuing we immediately assign a fresh index to each (s, Ψ)
-/// pair (if it does not yet exist) and then queue it to assign its actual
-/// values later on.
+/// stack overflows we use an explicit stack of pairs that must still be
+/// translated. This means that when pushing we immediately assign a fresh index
+/// to each (s, Ψ) pair (if it does not yet exist) and assign its actual values
+/// when it is popped.
 pub(crate) struct Translation<'a, L, E> {
     vertex_map: IndexedSet<(StateIndex, Formula<'a>)>,
     vertices: Vec<Option<(Player, Priority)>>,
@@ -314,7 +312,7 @@ pub(crate) struct Translation<'a, L, E> {
     /// Temporary storage used to check for duplicated outgoing edges.
     seen_modality_targets: HashMap<VertexIndex, usize>,
 
-    /// Used for the breadth first search.
+    /// The stack of pairs that must still be translated, with their vertex indices.
     queue: Vec<(StateIndex, Formula<'a>, VertexIndex)>,
 
     /// The parsed labels of the LTS.
@@ -359,10 +357,11 @@ impl<'a, L: LTS, E> Translation<'a, L, E> {
 
     /// Perform the translation for the given `initial_state` and `initial_equation_index`.
     ///
-    /// The `labelling` function is used to compute the edge label for the
-    /// outgoing edges of this vertex. The argument is the transition
-    /// corresponding to the modality, or None if there is no modality (e.g.,
-    /// for conjunctions).
+    /// The `labelling` function is used to compute the label of an edge. The
+    /// argument is the transition corresponding to the modality, or None if
+    /// there is no modality (e.g., for conjunctions). When several transitions
+    /// result in the same edge, `combine_labelling` merges the label of the
+    /// next transition into that of the existing edge.
     pub(crate) fn translate<F, C>(
         &mut self,
         initial_state: StateIndex,
@@ -414,7 +413,7 @@ impl<'a, L: LTS, E> Translation<'a, L, E> {
             .collect()
     }
 
-    /// Returns the collected edges, where the edge label is ignored.
+    /// Returns the collected edges as (from, label, to).
     pub(crate) fn edges(&self) -> &Vec<(VertexIndex, E, VertexIndex)> {
         &self.edges
     }
@@ -605,13 +604,13 @@ impl<'a, L: LTS, E> Translation<'a, L, E> {
     }
 }
 
-/// Returns true iff the given action matches the regular formula.
+/// Returns true iff the given action matches the regular formula, which must be a single step, see [is_single_step].
 fn match_regular_formula(formula: &RegFrm, action: &MultiAction) -> bool {
     match &formula.node {
         RegFrmKind::Action(action_formula) => match_action_formula(action_formula, action),
         RegFrmKind::Choice { lhs, rhs } => match_regular_formula(lhs, action) || match_regular_formula(rhs, action),
         _ => {
-            unimplemented!("Cannot translate regular formula {}", formula);
+            unreachable!("The regular formula {} should have been translated", formula);
         }
     }
 }
@@ -654,15 +653,199 @@ fn match_multi_action(expected: &MultiAction, actual: &MultiAction) -> bool {
     expected_actions == actual_actions
 }
 
+/// Random transition systems and formulas with nested regular formulas, and their evaluation by definition.
+#[cfg(test)]
+pub(crate) mod regular_oracle {
+    use rand::Rng;
+    use rand::RngExt;
+    use rand::seq::IndexedRandom;
+
+    use merc_syntax::ModalityOperator;
+    use merc_syntax::RegFrm;
+    use merc_syntax::RegFrmKind;
+    use merc_syntax::StateFrmKind;
+    use merc_syntax::UntypedStateFrmSpec;
+
+    pub(crate) const NUM_OF_STATES: usize = 4;
+
+    /// The set of pairs of states between which there is a path that matches a regular formula.
+    type Relation = [[bool; NUM_OF_STATES]; NUM_OF_STATES];
+
+    /// Transitions between the states `0..NUM_OF_STATES`, as (from, action, to).
+    pub(crate) type Transitions = Vec<(usize, &'static str, usize)>;
+
+    pub(crate) fn random_transitions<R: Rng>(rng: &mut R) -> Transitions {
+        (0..rng.random_range(1..8))
+            .map(|_| {
+                (
+                    rng.random_range(0..NUM_OF_STATES),
+                    *["a", "b", "c"].choose(rng).expect("there are actions"),
+                    rng.random_range(0..NUM_OF_STATES),
+                )
+            })
+            .collect()
+    }
+
+    /// Returns the LTS in `.aut` format, where `label` gives the label of the ith transition.
+    pub(crate) fn to_aut<F: Fn(usize) -> String>(transitions: &Transitions, label: F) -> String {
+        let mut result = format!("des (0, {}, {NUM_OF_STATES})\n", transitions.len());
+        for (i, (from, _, to)) in transitions.iter().enumerate() {
+            result += &format!("({from}, \"{}\", {to})\n", label(i));
+        }
+        result
+    }
+
+    /// Modalities with random regular formulas, from the outermost to the innermost, and the formula `true` or
+    /// `false` inside.
+    pub(crate) struct Modalities {
+        modalities: Vec<(ModalityOperator, RegFrm)>,
+        inner: bool,
+    }
+
+    impl Modalities {
+        pub(crate) fn random<R: Rng>(rng: &mut R) -> Self {
+            Self {
+                modalities: (0..rng.random_range(1..3))
+                    .map(|_| {
+                        let operator = if rng.random_bool(0.5) {
+                            ModalityOperator::Box
+                        } else {
+                            ModalityOperator::Diamond
+                        };
+                        (operator, random_regular_formula(rng, 3))
+                    })
+                    .collect(),
+                inner: rng.random_bool(0.5),
+            }
+        }
+
+        pub(crate) fn to_spec(&self) -> UntypedStateFrmSpec {
+            let mut spec = UntypedStateFrmSpec::parse(if self.inner { "true" } else { "false" }).unwrap();
+            for (operator, formula) in self.modalities.iter().rev() {
+                spec.formula = StateFrmKind::Modality {
+                    operator: *operator,
+                    formula: formula.clone(),
+                    expr: Box::new(spec.formula),
+                }
+                .into();
+            }
+            spec
+        }
+
+        /// Returns true iff state 0 satisfies the formula.
+        pub(crate) fn holds(&self, transitions: &Transitions) -> bool {
+            let mut satisfied = [self.inner; NUM_OF_STATES];
+            for (operator, formula) in self.modalities.iter().rev() {
+                let related = relation(formula, transitions);
+                satisfied = std::array::from_fn(|s| {
+                    let mut successors = (0..NUM_OF_STATES).filter(|t| related[s][*t]);
+                    match operator {
+                        ModalityOperator::Box => successors.all(|t| satisfied[t]),
+                        ModalityOperator::Diamond => successors.any(|t| satisfied[t]),
+                    }
+                });
+            }
+            satisfied[0]
+        }
+    }
+
+    /// Generates the syntax tree instead of text, since the parser rejects some choices with brackets.
+    fn random_regular_formula<R: Rng>(rng: &mut R, depth: usize) -> RegFrm {
+        let case = if depth == 0 { 0 } else { rng.random_range(0..5) };
+        if case == 0 {
+            let action = ["a", "b", "c"].choose(rng).expect("there are actions");
+            let spec = UntypedStateFrmSpec::parse(&format!("<{action}>true")).unwrap();
+            let StateFrmKind::Modality { formula, .. } = &spec.formula.node else {
+                unreachable!("The formula is a modality");
+            };
+            return formula.clone();
+        }
+
+        let lhs = Box::new(random_regular_formula(rng, depth - 1));
+        match case {
+            1 => RegFrmKind::Iteration(lhs),
+            2 => RegFrmKind::Plus(lhs),
+            3 => RegFrmKind::Sequence {
+                lhs,
+                rhs: Box::new(random_regular_formula(rng, depth - 1)),
+            },
+            _ => RegFrmKind::Choice {
+                lhs,
+                rhs: Box::new(random_regular_formula(rng, depth - 1)),
+            },
+        }
+        .into()
+    }
+
+    fn relation(formula: &RegFrm, transitions: &Transitions) -> Relation {
+        match &formula.node {
+            RegFrmKind::Action(action) => {
+                let action = action.to_string();
+                let mut result = Relation::default();
+                for (from, label, to) in transitions {
+                    result[*from][*to] |= action == *label;
+                }
+                result
+            }
+            RegFrmKind::Sequence { lhs, rhs } => compose(&relation(lhs, transitions), &relation(rhs, transitions)),
+            RegFrmKind::Choice { lhs, rhs } => union(&relation(lhs, transitions), &relation(rhs, transitions)),
+            RegFrmKind::Plus(inner) => transitive_closure(relation(inner, transitions)),
+            RegFrmKind::Iteration(inner) => {
+                let identity = std::array::from_fn(|s| std::array::from_fn(|t| s == t));
+                union(&identity, &transitive_closure(relation(inner, transitions)))
+            }
+        }
+    }
+
+    fn union(lhs: &Relation, rhs: &Relation) -> Relation {
+        std::array::from_fn(|s| std::array::from_fn(|t| lhs[s][t] || rhs[s][t]))
+    }
+
+    fn compose(lhs: &Relation, rhs: &Relation) -> Relation {
+        std::array::from_fn(|s| std::array::from_fn(|t| (0..NUM_OF_STATES).any(|u| lhs[s][u] && rhs[u][t])))
+    }
+
+    fn transitive_closure(step: Relation) -> Relation {
+        // A shortest path between two states has at most `NUM_OF_STATES` steps.
+        (0..NUM_OF_STATES).fold(step, |closure, _| union(&closure, &compose(&closure, &step)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use merc_lts::read_aut;
     use merc_macros::merc_test;
     use merc_syntax::UntypedStateFrmSpec;
+    use merc_utilities::random_test;
 
     use crate::PG;
     use crate::compute_reachable;
+    use crate::solve_zielonka;
     use crate::translate;
+    use crate::translate::regular_oracle::Modalities;
+    use crate::translate::regular_oracle::random_transitions;
+    use crate::translate::regular_oracle::to_aut;
+
+    /// Player even wins the initial vertex iff the formula holds according to the semantics of regular formulas.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_translate_regular_formulas() {
+        random_test(200, |rng| {
+            let transitions = random_transitions(rng);
+            let formula = Modalities::random(rng);
+
+            let aut = to_aut(&transitions, |i| transitions[i].1.to_string());
+            let game = translate(&read_aut(aut.as_bytes()).unwrap(), formula.to_spec()).unwrap();
+
+            let (solution, _) = solve_zielonka(&game, false);
+            assert_eq!(
+                solution[0][0],
+                formula.holds(&transitions),
+                "{} on\n{aut}",
+                formula.to_spec()
+            );
+        });
+    }
 
     #[merc_test]
     #[cfg_attr(miri, ignore)] // Oxidd does not work with miri

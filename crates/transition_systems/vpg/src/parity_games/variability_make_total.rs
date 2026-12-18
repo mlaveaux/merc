@@ -8,7 +8,13 @@ use crate::VariabilityParityGame;
 use crate::VariabilityParityGameBuilder;
 use crate::VertexIndex;
 
-/// Makes the given variability parity game total by adding edges to true/false nodes as needed.
+/// Makes the given variability parity game total for every configuration, without changing the winner of its vertices.
+///
+/// # Details
+///
+/// A vertex whose outgoing edges do not cover all configurations obtains an edge to a new vertex that is won by the
+/// opponent of its owner. That edge is enabled for all configurations, also those for which the vertex has other
+/// outgoing edges, since taking it is never to the advantage of the owner.
 pub fn make_vpg_total<B: BddBackend>(vpg: &VariabilityParityGame<B>) -> Result<VariabilityParityGame<B>, MercError> {
     let backend = vpg.backend();
     // The universe for totality is global true, so the result is total for every configuration.
@@ -40,7 +46,7 @@ pub fn make_vpg_total<B: BddBackend>(vpg: &VariabilityParityGame<B>) -> Result<V
         // Missing configurations are those in the universe not covered by any outgoing edge.
         if !backend.is_true(&all_outgoing) {
             if vpg.owner(vertex) == Player::Odd {
-                // Odd player deadlock: add edge to true node for the remaining configurations.
+                // Odd player deadlock: add an edge to the true node.
                 let node = if let Some(node) = true_node {
                     node
                 } else {
@@ -51,7 +57,7 @@ pub fn make_vpg_total<B: BddBackend>(vpg: &VariabilityParityGame<B>) -> Result<V
                 };
                 builder.add_edge(vertex, universe.clone(), node);
             } else {
-                // Even player deadlock: add edge to false node for the remaining configurations.
+                // Even player deadlock: add an edge to the false node.
                 let node = if let Some(node) = false_node {
                     node
                 } else {
