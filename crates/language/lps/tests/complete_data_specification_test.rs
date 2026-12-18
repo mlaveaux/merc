@@ -10,10 +10,6 @@ use std::fs::File;
 use std::ops::ControlFlow;
 
 use merc_aterm::ATerm;
-use merc_aterm::ATermList;
-use merc_aterm::ATermString;
-use merc_aterm::Symbol;
-use merc_aterm::Term;
 use merc_data::BasicSort;
 use merc_data::ContainerSortKind;
 use merc_data::DataExpression;
@@ -26,7 +22,9 @@ use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression;
-use merc_data::no_value;
+use merc_data::SortStruct;
+use merc_data::StructCons;
+use merc_data::StructProj;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::read_lps;
 use merc_lps::transformations::complete_data_specification;
@@ -59,43 +57,23 @@ fn arrow(domain: &[SortExpression], codomain: SortExpression) -> SortExpression 
     SortArrow::new(domain, &codomain).into()
 }
 
-/// The structured sort `struct c(p: s, ...)?r | ...` in the form in which mCRL2 stores it:
-/// `SortStruct([StructCons(c, [StructProj(p, s), ...], r), ...])`.
 /// A constructor of a structured sort: its name, its projections with their sorts, and its
 /// recogniser.
 type StructConstructor<'a> = (&'a str, &'a [(&'a str, SortExpression)], Option<&'a str>);
 
+/// The structured sort `struct c(p: s, ...)?r | ...`.
 fn structured(constructors: &[StructConstructor]) -> SortExpression {
-    let name = |name: Option<&str>| -> ATerm { name.map_or_else(no_value, ATermString::new).into() };
-    let list = |terms: Vec<ATerm>| -> ATerm {
-        terms
-            .into_iter()
-            .rev()
-            .fold(ATermList::<ATerm>::empty(), |list, term| list.cons(term))
-            .into()
-    };
-
-    let constructors = constructors
+    let constructors: Vec<StructCons> = constructors
         .iter()
         .map(|(constructor, projections, recogniser)| {
-            let projections = projections
+            let projections: Vec<StructProj> = projections
                 .iter()
-                .map(|(projection, sort)| {
-                    ATerm::with_args(
-                        &Symbol::new("StructProj", 2),
-                        &[name(Some(projection)), sort.clone().into()],
-                    )
-                    .protect()
-                })
+                .map(|(projection, sort)| StructProj::new(Some(projection), sort.clone()))
                 .collect();
-            ATerm::with_args(
-                &Symbol::new("StructCons", 3),
-                &[name(Some(constructor)), list(projections), name(*recogniser)],
-            )
-            .protect()
+            StructCons::new(constructor, &projections, *recogniser)
         })
         .collect();
-    SortExpression::from(ATerm::with_args(&Symbol::new("SortStruct", 1), &[list(constructors)]).protect())
+    SortStruct::new(&constructors).into()
 }
 
 /// Every function symbol that occurs in `expressions`.

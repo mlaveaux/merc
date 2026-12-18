@@ -21,6 +21,8 @@ pub(crate) use data_terms::is_data_expression;
 pub(crate) use data_terms::is_data_whr_decl;
 pub(crate) use data_terms::is_sort_alias;
 pub use data_terms::is_sort_expression;
+pub(crate) use data_terms::is_struct_constructor;
+pub(crate) use data_terms::is_struct_projection;
 
 // Public API
 pub use booleans::BoolConnective;
@@ -75,6 +77,12 @@ pub use sort_terms::SortCons;
 pub use sort_terms::SortConsRef;
 pub use sort_terms::SortExpression;
 pub use sort_terms::SortExpressionRef;
+pub use sort_terms::SortStruct;
+pub use sort_terms::SortStructRef;
+pub use sort_terms::StructCons;
+pub use sort_terms::StructConsRef;
+pub use sort_terms::StructProj;
+pub use sort_terms::StructProjRef;
 pub use undefined::is_no_value;
 pub use undefined::is_undefined_real;
 pub use undefined::is_undefined_real_ref;

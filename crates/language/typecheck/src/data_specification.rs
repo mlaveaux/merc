@@ -23,6 +23,7 @@ use crate::NumberEncoding;
 use crate::Roots;
 #[cfg(test)]
 use crate::Signature;
+use crate::StructuredSorts;
 use crate::TypeCheckContext;
 use crate::TypedRoots;
 use crate::TypingInfo;
@@ -76,6 +77,9 @@ pub struct DataSpecification {
     /// Sorts for which the system-defined part is generated although no declaration of `spec`
     /// needs to mention them, resolved against `sorts`.
     context_sorts: Vec<SortExpression>,
+
+    /// The structured sorts that were desugared in `spec`, with normalised argument sorts.
+    structured_sorts: StructuredSorts,
 
     encoding: NumberEncoding,
     /// Every sort-name reference in `spec`'s own declarations.
@@ -210,11 +214,11 @@ impl DataSpecification {
 
         // Desugar structured sorts into abstract sorts plus their constructors,
         // recognisers and projections.
-        let structs = desugar_structured_sorts(&mut spec);
+        let mut structured_sorts = desugar_structured_sorts(&mut spec);
         debug!(
             "desugared {} structured sort(s) into {} constructor(s)",
-            structs.len(),
-            structs.iter().map(Vec::len).sum::<usize>()
+            structured_sorts.definitions.len(),
+            spec.constructor_declarations.len() - structured_sorts.first_constructor
         );
 
         // Assign ids to desugared declarations.
@@ -233,7 +237,12 @@ impl DataSpecification {
 
         // Expand aliases to a canonical form now that they are known to be
         // acyclic.
-        normalize_sorts(&mut spec, &mut context_sorts);
+        normalize_sorts(
+            &mut spec,
+            context_sorts
+                .iter_mut()
+                .chain(structured_sorts.definitions.iter_mut().map(|(_, sort)| sort)),
+        );
         debug!("normalized alias indirection");
 
         // Additional well-typedness checks over the normalized spec.
@@ -252,7 +261,10 @@ impl DataSpecification {
 
         // The defining equations of each structured sort (Appendix B.10) join the system-defined
         // part, checked the same way as every other system equation.
-        for constructors in &structs {
+        for (_, sort) in &structured_sorts.definitions {
+            let SortExpressionKind::Struct { inner: constructors } = &sort.node else {
+                unreachable!("desugaring only returns structured sorts, and normalising keeps them");
+            };
             system.merge(&structured_sort_equations(sources, constructors).map_err(WellTypedError::Custom)?);
         }
 
@@ -332,6 +344,7 @@ impl DataSpecification {
             system,
             context,
             context_sorts,
+            structured_sorts,
             encoding,
             sort_references,
             declaration_index,
@@ -347,6 +360,16 @@ impl DataSpecification {
     /// in [`Self::data_specification`], resolved; see [`Self::with_context_sorts`].
     pub(crate) fn context_sorts(&self) -> &[SortExpression] {
         &self.context_sorts
+    }
+
+    /// The structured sorts of which [`Self::data_specification`] contains the desugared
+    /// declarations.
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
+    pub(crate) fn structured_sorts(&self) -> &StructuredSorts {
+        &self.structured_sorts
     }
 
     /// The resolved data specification.

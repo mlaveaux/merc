@@ -1,9 +1,13 @@
 //! Lowering a whole type checked data specification, including its system-defined equations.
 
 use merc_data::Mcrl2DataSpecification;
+use merc_lowering::complete_data_specification;
 use merc_lowering::lower_data_specification;
+use merc_lowering::raise_sort;
+use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::NumberEncoding;
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -316,4 +320,51 @@ fn test_multiple_element_sorts_of_the_same_container_do_not_collide() {
         "'@zero_ == @one_ = false' should survive once per instantiation: {:#?}",
         equation_strings(&mcrl2)
     );
+}
+
+/// Only what the user wrote is user defined, and a structured sort is an alias, from which its
+/// constructors, mappings and equations are generated again when the specification is completed.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_user_defined_part_is_what_the_user_wrote() {
+    // Completing takes a specification without numbers to have the machine-word encoding.
+    let spec = DataSpecification::from_untyped_with(
+        UntypedDataSpecification::parse(
+            "sort A = Nat; D = struct c(p: A)?is_c | d; E; \
+             cons e: E; \
+             map f: D -> Bool; \
+             var x: D; \
+             eqn f(x) = is_c(x);",
+        )
+        .unwrap(),
+        NumberEncoding::MachineWord,
+        &mut SourceMap::new(),
+    )
+    .unwrap();
+    let lowered = lower_data_specification(&spec);
+    let user = lowered.user_defined();
+
+    assert_eq!(user.sorts().iter().map(|sort| sort.name()).collect::<Vec<_>>(), ["E"]);
+    assert_eq!(
+        user.aliases()
+            .iter()
+            .map(|alias| format!("{} = {}", alias.name(), raise_sort(&alias.reference().protect())))
+            .collect::<Vec<_>>(),
+        ["A = Nat", "D = struct c(p : Nat)?is_c | d"]
+    );
+    assert_eq!(user.constructors().len(), 1);
+    assert_eq!(user.mappings().len(), 1);
+    assert_eq!(equation_strings(&user), ["f(x) = is_c(x)"]);
+
+    // The user defined part determines the rest.
+    let completed = complete_data_specification(&lowered, [], []).unwrap();
+    for constructor in lowered.constructors() {
+        assert!(completed.constructors().contains(constructor), "{constructor} is lost");
+    }
+    for mapping in lowered.mappings() {
+        assert!(completed.mappings().contains(mapping), "{mapping} is lost");
+    }
+    for equation in lowered.equations() {
+        assert!(completed.equations().contains(equation), "{equation} is lost");
+    }
 }

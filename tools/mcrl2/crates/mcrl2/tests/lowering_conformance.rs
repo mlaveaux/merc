@@ -333,42 +333,33 @@ fn test_round_trip_arithmetic() {
     );
 }
 
+#[test]
+fn test_round_trip_structured_sort() {
+    assert_round_trips(
+        "sort D = struct c1(pr1: Nat, pr2: Bool)?is_c1 | c2?is_c2 | c3(Nat);\n\
+         map f: D -> Bool;\n\
+         var d: D;\n\
+         eqn f(d) = is_c1(d);\n",
+    );
+}
+
+#[test]
+fn test_round_trip_recursive_structured_sort() {
+    assert_round_trips(
+        "sort Tree = struct leaf | node(left: Tree, right: Tree);\n\
+         map size: Tree -> Nat;\n\
+         var l: Tree; r: Tree;\n\
+         eqn size(leaf) = 1;\n\
+             size(node(l, r)) = size(l) + size(r);\n",
+    );
+}
+
 // ─── known divergences ──────────────────────────────────────────────────────
 //
 // The specifications below lower differently from the toolset in exactly one
 // section each. Each test still checks every *other* section, so the parts that
 // do conform stay guarded and the excluded section names the open item rather
 // than the case being dropped.
-
-#[test]
-fn test_round_trip_structured_sort() {
-    // Known divergence: "Structured sorts" desugar into an abstract sort plus
-    // constructor/recogniser/projection declarations, so `D` lands in merc's
-    // *sorts* section while the toolset keeps it as an alias with an empty
-    // sorts section. Every symbol the struct declares, and the equation using
-    // it, do conform.
-    assert_sections_round_trip(
-        "sort D = struct c1(pr1: Nat, pr2: Bool)?is_c1 | c2?is_c2;\n\
-         map f: D -> Bool;\n\
-         var d: D;\n\
-         eqn f(d) = is_c1(d);\n",
-        &[Section::Constructors, Section::Mappings, Section::Equations],
-    );
-}
-
-#[test]
-fn test_round_trip_recursive_structured_sort() {
-    // The same divergence as above; the recursion is what makes the
-    // constructor and equation terms worth checking separately.
-    assert_sections_round_trip(
-        "sort Tree = struct leaf | node(left: Tree, right: Tree);\n\
-         map size: Tree -> Nat;\n\
-         var l: Tree; r: Tree;\n\
-         eqn size(leaf) = 1;\n\
-             size(node(l, r)) = size(l) + size(r);\n",
-        &[Section::Constructors, Section::Mappings, Section::Equations],
-    );
-}
 
 #[test]
 fn test_round_trip_alias_chain() {

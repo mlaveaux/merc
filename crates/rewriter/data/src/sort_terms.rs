@@ -24,8 +24,12 @@ use crate::DATA_SYMBOLS;
 use crate::is_basic_sort;
 use crate::is_container_sort;
 use crate::is_function_sort;
+use crate::is_no_value;
 use crate::is_sort_alias;
 use crate::is_sort_expression;
+use crate::is_struct_constructor;
+use crate::is_struct_projection;
+use crate::is_structured_sort;
 
 /// This module is only used internally to run the proc macro.
 #[merc_derive_terms]
@@ -62,6 +66,8 @@ mod inner {
                 write!(f, "{}", SortArrowRef::from(self.term.copy()))
             } else if is_container_sort(&self.term) {
                 write!(f, "{}", SortConsRef::from(self.term.copy()))
+            } else if is_structured_sort(&self.term) {
+                write!(f, "{}", SortStructRef::from(self.term.copy()))
             } else {
                 write!(f, "{}", self.term)
             }
@@ -238,6 +244,147 @@ mod inner {
         }
     }
 
+    /// A structured sort `struct c_0 | ... | c_n` (mCRL2's `SortStruct`).
+    #[merc_term(is_structured_sort)]
+    pub struct SortStruct {
+        term: ATerm,
+    }
+
+    impl SortStruct {
+        /// Builds the structured sort with the given constructors.
+        #[merc_ignore]
+        pub fn new(constructors: &[StructCons]) -> SortStruct {
+            DATA_SYMBOLS.with_borrow(|ds| {
+                let constructors: ATermList<StructCons> = ATermList::from_double_iter(constructors.iter().cloned());
+                let args: [ATerm; 1] = [constructors.into()];
+                SortStruct {
+                    term: ATerm::with_args(ds.structured_sort_symbol.deref(), &args).protect(),
+                }
+            })
+        }
+
+        /// Returns the constructors, in declaration order.
+        pub fn constructors(&self) -> ATermList<StructCons> {
+            self.term.arg(0).into()
+        }
+    }
+
+    impl fmt::Display for SortStruct {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "struct ")?;
+            for (index, constructor) in self.constructors().iter().enumerate() {
+                if index > 0 {
+                    write!(f, " | ")?;
+                }
+                write!(f, "{constructor}")?;
+            }
+            Ok(())
+        }
+    }
+
+    /// A constructor `name(p_0: S_0, ..., p_n: S_n)?recogniser` of a [`SortStruct`] (mCRL2's
+    /// `StructCons`).
+    #[merc_term(is_struct_constructor)]
+    pub struct StructCons {
+        term: ATerm,
+    }
+
+    impl StructCons {
+        /// Builds the constructor `name` with the given arguments and optional recogniser.
+        #[merc_ignore]
+        pub fn new(name: &str, projections: &[StructProj], recogniser: Option<&str>) -> StructCons {
+            DATA_SYMBOLS.with_borrow(|ds| {
+                let projections: ATermList<StructProj> = ATermList::from_double_iter(projections.iter().cloned());
+                let args: [ATerm; 3] = [
+                    ATermString::new(name).into(),
+                    projections.into(),
+                    // The mCRL2 parser stores the empty string for an absent name.
+                    ATermString::new(recogniser.unwrap_or_default()).into(),
+                ];
+                StructCons {
+                    term: ATerm::with_args(ds.struct_constructor_symbol.deref(), &args).protect(),
+                }
+            })
+        }
+
+        /// Returns the name of the constructor.
+        pub fn name(&self) -> &str {
+            self.term.arg(0).get_head_symbol().name()
+        }
+
+        /// Returns the arguments, in declaration order.
+        pub fn projections(&self) -> ATermList<StructProj> {
+            self.term.arg(1).into()
+        }
+
+        /// Returns the name of the recogniser, if it has one.
+        pub fn recogniser(&self) -> Option<&str> {
+            let recogniser = self.term.arg(2);
+            let name = recogniser.get_head_symbol().name();
+            // mCRL2 uses both the empty string and `@NoValue` for an absent name.
+            (!name.is_empty() && !is_no_value(&recogniser)).then_some(name)
+        }
+    }
+
+    impl fmt::Display for StructCons {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}", self.name())?;
+            for (index, projection) in self.projections().iter().enumerate() {
+                write!(f, "{}{projection}", if index == 0 { "(" } else { ", " })?;
+            }
+            if !self.projections().is_empty() {
+                write!(f, ")")?;
+            }
+            if let Some(recogniser) = self.recogniser() {
+                write!(f, "?{recogniser}")?;
+            }
+            Ok(())
+        }
+    }
+
+    /// An argument `name: sort` of a [`StructCons`], where the name is that of its projection
+    /// (mCRL2's `StructProj`).
+    #[merc_term(is_struct_projection)]
+    pub struct StructProj {
+        term: ATerm,
+    }
+
+    impl StructProj {
+        /// Builds the argument of the given sort, with an optional projection.
+        #[merc_ignore]
+        pub fn new(name: Option<&str>, sort: SortExpression) -> StructProj {
+            DATA_SYMBOLS.with_borrow(|ds| {
+                // The mCRL2 parser stores the empty string for an absent name.
+                let args: [ATerm; 2] = [ATermString::new(name.unwrap_or_default()).into(), sort.into()];
+                StructProj {
+                    term: ATerm::with_args(ds.struct_projection_symbol.deref(), &args).protect(),
+                }
+            })
+        }
+
+        /// Returns the name of the projection, if it has one.
+        pub fn name(&self) -> Option<&str> {
+            let projection = self.term.arg(0);
+            let name = projection.get_head_symbol().name();
+            // mCRL2 uses both the empty string and `@NoValue` for an absent name.
+            (!name.is_empty() && !is_no_value(&projection)).then_some(name)
+        }
+
+        /// Returns the sort of the argument.
+        pub fn sort(&self) -> SortExpressionRef<'_> {
+            self.term.arg(1).into()
+        }
+    }
+
+    impl fmt::Display for StructProj {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            if let Some(name) = self.name() {
+                write!(f, "{name}: ")?;
+            }
+            write!(f, "{}", self.sort())
+        }
+    }
+
     /// A sort alias `name = reference` (mCRL2's `SortRef`), e.g. `sort D = List(Nat);`.
     #[merc_term(is_sort_alias)]
     pub struct SortAlias {
@@ -293,6 +440,13 @@ mod inner {
             value.term.into()
         }
     }
+
+    #[merc_ignore]
+    impl From<SortStruct> for SortExpression {
+        fn from(value: SortStruct) -> Self {
+            value.term.into()
+        }
+    }
 }
 
 pub use inner::BasicSort;
@@ -305,6 +459,12 @@ pub use inner::SortCons;
 pub use inner::SortConsRef;
 pub use inner::SortExpression;
 pub use inner::SortExpressionRef;
+pub use inner::SortStruct;
+pub use inner::SortStructRef;
+pub use inner::StructCons;
+pub use inner::StructConsRef;
+pub use inner::StructProj;
+pub use inner::StructProjRef;
 
 #[cfg(test)]
 mod tests {
@@ -314,11 +474,16 @@ mod tests {
     use super::SortArrow;
     use super::SortCons;
     use super::SortExpression;
+    use super::SortStruct;
+    use super::StructCons;
+    use super::StructProj;
     use super::is_container_sort;
     use super::is_function_sort;
     use super::is_sort_expression;
     use crate::is_basic_sort;
     use crate::is_sort_alias;
+    use crate::is_structured_sort;
+    use crate::no_value;
 
     fn basic(name: &str) -> SortExpression {
         BasicSort::new(name).into()
@@ -372,6 +537,41 @@ mod tests {
             assert_eq!(cons.kind(), kind);
             assert_eq!(format!("{cons}"), format!("{keyword}(Nat)"));
         }
+    }
+
+    #[test]
+    fn test_sort_struct() {
+        let projections = [
+            StructProj::new(Some("p"), basic("Nat")),
+            StructProj::new(None, basic("Bool")),
+        ];
+        let constructors = [
+            StructCons::new("c", &projections, Some("is_c")),
+            StructCons::new("d", &[], None),
+        ];
+        let sort = SortStruct::new(&constructors);
+
+        assert!(is_structured_sort(&sort));
+        assert_eq!(sort.constructors().to_vec(), constructors);
+        assert_eq!(constructors[0].name(), "c");
+        assert_eq!(constructors[0].projections().to_vec(), projections);
+        assert_eq!(constructors[0].recogniser(), Some("is_c"));
+        assert_eq!(constructors[1].recogniser(), None);
+        assert_eq!(projections[0].name(), Some("p"));
+        assert_eq!(projections[0].sort().protect(), basic("Nat"));
+        assert_eq!(projections[1].name(), None);
+
+        let sort: SortExpression = sort.into();
+        assert!(is_sort_expression(&sort));
+        assert_eq!(sort.to_string(), "struct c(p: Nat, Bool)?is_c | d");
+    }
+
+    /// mCRL2 also stores `@NoValue` for an absent name.
+    #[test]
+    fn test_no_value_is_an_absent_name() {
+        let no_value = no_value();
+        assert_eq!(StructProj::new(Some(no_value.value()), basic("Nat")).name(), None);
+        assert_eq!(StructCons::new("c", &[], Some(no_value.value())).recogniser(), None);
     }
 
     #[test]

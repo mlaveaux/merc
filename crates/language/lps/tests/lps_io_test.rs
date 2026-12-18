@@ -9,6 +9,7 @@ use merc_data::Mcrl2DataSpecification;
 use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortExpression;
+use merc_lowering::lower_data_specification;
 use merc_lps::Action;
 use merc_lps::ActionLabel;
 use merc_lps::ActionSummand;
@@ -17,7 +18,9 @@ use merc_lps::LinearProcessSpecification;
 use merc_lps::MultiAction;
 use merc_lps::read_lps;
 use merc_lps::write_lps;
+use merc_syntax::UntypedDataSpecification;
 use merc_syntax::UntypedProcessSpecification;
+use merc_typecheck::DataSpecification;
 use merc_utilities::random_test;
 
 /// `act a: Bool; proc P(b: Bool, c: Bool) = sum d: Bool . b -> a(d) . P(b = d) + c -> delta; init P(true, false);`
@@ -177,4 +180,34 @@ fn random_lps_print_parse_fixpoint() {
             .unwrap_or_else(|e| panic!("failed to reparse generated LPS:\n{printed}\nerror: {e}"));
         assert_eq!(printed, format!("{reparsed}"), "LPS print/parse not a fixpoint");
     });
+}
+
+/// A lowered specification that is written and read again has every constructor once.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_structured_sort_round_trip() {
+    for (text, expected) in [
+        ("sort D = struct c(D) | d; cons e: D;", vec!["c", "d", "e"]),
+        ("sort D = struct c(p: D)?is_c | d; cons e: D;", vec!["c", "d", "e"]),
+    ] {
+        let typed = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap();
+        let mut lps = example();
+        lps.data_specification = lower_data_specification(&typed);
+
+        let mut bytes = Vec::new();
+        write_lps(&lps, &mut bytes).unwrap();
+        let read = read_lps(&bytes[..]).unwrap();
+
+        let data = &read.data_specification;
+        let mut constructors: Vec<String> = data
+            .constructors()
+            .iter()
+            .filter(|symbol| ["c", "d", "e"].contains(&symbol.name().value()))
+            .map(|symbol| symbol.name().value().to_string())
+            .collect();
+        constructors.sort();
+        assert_eq!(constructors, expected, "{text}");
+        assert_eq!(data.user_defined().constructors().len(), 1, "only e is stored: {text}");
+        assert_eq!(data.aliases(), lps.data_specification.aliases());
+    }
 }

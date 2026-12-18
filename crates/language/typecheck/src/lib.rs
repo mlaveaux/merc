@@ -61,6 +61,7 @@ pub mod internal {
     pub use crate::inference::TypeCheckContext;
     pub use crate::inference::for_each_expr_child;
     pub use crate::instantiate::instantiate_used_templates;
+    pub use crate::ir::StructuredSorts;
     pub use crate::resolution::NameStack;
     pub use crate::resolution::Scope as VariableScope;
     pub use crate::resolution::resolve_in_data_expr;
@@ -69,6 +70,11 @@ pub mod internal {
     pub use crate::typing_info::collect_sort_name_references;
     pub use crate::typing_info::declared_span;
     pub use crate::typing_info::push_sort_references;
+
+    /// The structured sorts of which the specification of `data` contains the desugared declarations.
+    pub fn structured_sorts(data: &DataSpecification) -> &StructuredSorts {
+        data.structured_sorts()
+    }
 
     /// The resolved `Bool` sort of `data`.
     pub fn bool_sort(data: &DataSpecification) -> ResolvedSortId {

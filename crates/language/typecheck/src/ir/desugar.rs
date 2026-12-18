@@ -3,7 +3,6 @@ use std::convert::Infallible;
 use log::debug;
 use log::trace;
 
-use merc_syntax::ConstructorDecl;
 use merc_syntax::ConstructorId;
 use merc_syntax::DataExpr;
 use merc_syntax::DataExprKind;
@@ -229,6 +228,18 @@ impl Hoister {
     }
 }
 
+/// The structured sorts of a specification that desugaring replaced by abstract sorts.
+pub struct StructuredSorts {
+    /// The name and the structured sort of every declaration, in declaration order.
+    pub definitions: Vec<(String, SortExpression)>,
+    /// The index of the first constructor declaration that was generated; those before it are the
+    /// user's.
+    pub first_constructor: usize,
+    /// The index of the first mapping declaration that was generated; those before it are the
+    /// user's.
+    pub first_mapping: usize,
+}
+
 /// Desugars every named structured-sort declaration into an abstract sort plus
 /// the constructors, recognisers and projections it introduces.
 ///
@@ -241,16 +252,16 @@ impl Hoister {
 ///      p: D -> A;          % only for named projections (deduplicated)
 /// ```
 ///
-/// Returns the constructor list of every desugared structured sort, from which
-/// `structured_sort_equations` generates the defining equations (Appendix
-/// B.10) for the system-defined specification.
+/// The generated constructors and mappings are appended to those of `spec`. Returns the structured
+/// sorts together with where the generated declarations start; `structured_sort_equations` generates
+/// the defining equations (Appendix B.10) for the system-defined specification from them.
 ///
 /// Runs after name resolution, so the generated sorts are already resolved and
 /// flattened, and the structured sort keeps its `SortId`.
-pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> Vec<Vec<ConstructorDecl>> {
+pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> StructuredSorts {
     let mut constructors: Vec<IdDecl<ConstructorId>> = Vec::new();
     let mut mappings: Vec<IdDecl<MapId>> = Vec::new();
-    let mut structs = Vec::new();
+    let mut definitions = Vec::new();
 
     for declaration in &mut spec.sort_declarations {
         let inner = match &declaration.expr {
@@ -303,8 +314,17 @@ pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> V
             }
         }
 
-        structs.push(inner);
+        definitions.push((
+            declaration.identifier.clone(),
+            SortExpressionKind::Struct { inner }.into(),
+        ));
     }
+
+    let structs = StructuredSorts {
+        definitions,
+        first_constructor: spec.constructor_declarations.len(),
+        first_mapping: spec.map_declarations.len(),
+    };
 
     spec.constructor_declarations.append(&mut constructors);
     spec.map_declarations.append(&mut mappings);

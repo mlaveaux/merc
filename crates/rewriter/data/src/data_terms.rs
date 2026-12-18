@@ -27,6 +27,8 @@ pub(crate) struct DataSymbols {
     pub function_sort_symbol: ManuallyDrop<Symbol>,
     pub container_sort_symbol: ManuallyDrop<Symbol>,
     pub structured_sort_symbol: ManuallyDrop<Symbol>,
+    pub struct_constructor_symbol: ManuallyDrop<Symbol>,
+    pub struct_projection_symbol: ManuallyDrop<Symbol>,
     pub untyped_sort_symbol: ManuallyDrop<Symbol>,
     pub untyped_possible_sorts_symbol: ManuallyDrop<Symbol>,
     pub sort_alias_symbol: ManuallyDrop<Symbol>,
@@ -74,6 +76,8 @@ impl DataSymbols {
             function_sort_symbol: ManuallyDrop::new(Symbol::new("SortArrow", 2)),
             container_sort_symbol: ManuallyDrop::new(Symbol::new("SortCons", 2)),
             structured_sort_symbol: ManuallyDrop::new(Symbol::new("SortStruct", 1)),
+            struct_constructor_symbol: ManuallyDrop::new(Symbol::new("StructCons", 3)),
+            struct_projection_symbol: ManuallyDrop::new(Symbol::new("StructProj", 2)),
             untyped_sort_symbol: ManuallyDrop::new(Symbol::new("UntypedSortUnknown", 0)),
             untyped_possible_sorts_symbol: ManuallyDrop::new(Symbol::new("UntypedSortsPossible", 1)),
             sort_alias_symbol: ManuallyDrop::new(Symbol::new("SortRef", 2)),
@@ -200,6 +204,17 @@ impl DataSymbols {
         term.get_head_symbol() == self.structured_sort_symbol.copy()
     }
 
+    /// Returns true iff the given term is a constructor (`StructCons`) of a structured sort.
+    pub(crate) fn is_struct_constructor<'a, 'b, T: Term<'a, 'b>>(&self, term: &'b T) -> bool {
+        term.get_head_symbol() == self.struct_constructor_symbol.copy()
+    }
+
+    /// Returns true iff the given term is an argument (`StructProj`) of a constructor of a structured
+    /// sort.
+    pub(crate) fn is_struct_projection<'a, 'b, T: Term<'a, 'b>>(&self, term: &'b T) -> bool {
+        term.get_head_symbol() == self.struct_projection_symbol.copy()
+    }
+
     /// Returns true iff the given term is a function (`SortArrow`) sort.
     pub(crate) fn is_function_sort<'a, 'b, T: Term<'a, 'b>>(&self, term: &'b T) -> bool {
         term.get_head_symbol() == self.function_sort_symbol.copy()
@@ -287,6 +302,16 @@ pub fn is_data_binder<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
 /// Returns true iff the given term is a data application.
 pub fn is_data_application<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
     DATA_SYMBOLS.with_borrow_mut(|ds| ds.is_data_application(term))
+}
+
+/// See [DataSymbols::is_struct_constructor].
+pub(crate) fn is_struct_constructor<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+    DATA_SYMBOLS.with_borrow(|ds| ds.is_struct_constructor(term))
+}
+
+/// See [DataSymbols::is_struct_projection].
+pub(crate) fn is_struct_projection<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
+    DATA_SYMBOLS.with_borrow(|ds| ds.is_struct_projection(term))
 }
 
 /// See [DataSymbols::is_sort_alias].
