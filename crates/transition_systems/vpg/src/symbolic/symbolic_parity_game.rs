@@ -947,8 +947,10 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         let vplayer = self.players(v)?;
         let opponent = alpha.opponent();
 
-        let sinks_of_incomplete = self.sinks(incomplete, v)?;
-        let target = self.manager.intersection(incomplete, &vplayer[opponent.to_index()])?;
+        // Restrict `incomplete` to the vertices of `v` to ensure we only consider relevant vertices.
+        let incomplete = self.manager.intersection(incomplete, v)?;
+        let sinks_of_incomplete = self.sinks(&incomplete, v)?;
+        let target = self.manager.intersection(&incomplete, &vplayer[opponent.to_index()])?;
         let target = self.manager.union(&target, &sinks_of_incomplete)?;
 
         let (attracted, _) = self.attractor(opponent, &target, v, &vplayer, None, progress)?;
