@@ -31,6 +31,12 @@ let mcrl2_spec = UntypedProcessSpecification::parse("
 
 ## Changelog
 
+### 3.1.0
+
+Parsing a data expression, a multi-action, or the set of a hide, allow or
+communication operator now gives an error when there is input left, instead of
+ignoring it.
+
 ### 3.0.0
 
 The AST now carries source spans. The expression types, such as `DataExpr`,

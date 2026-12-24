@@ -47,8 +47,9 @@ impl UntypedDataSpecification {
 }
 
 impl DataExpr {
+    /// Parses a data expression, which must be the whole input apart from surrounding whitespace and comments.
     pub fn parse(spec: &str) -> Result<DataExpr, MercError> {
-        let mut result = Mcrl2Parser::parse(Rule::DataExpr, spec).map_err(extend_parser_error)?;
+        let mut result = Mcrl2Parser::parse(Rule::DataExprInput, spec).map_err(extend_parser_error)?;
         let root = result.next().expect("Could not parse mCRL2 data expression");
 
         Ok(Mcrl2Parser::DataExpr(ParseNode::new(root))?)
@@ -56,8 +57,9 @@ impl DataExpr {
 }
 
 impl MultiAction {
+    /// Parses a multi-action, which must be the whole input apart from surrounding whitespace and comments.
     pub fn parse(spec: &str) -> Result<MultiAction, MercError> {
-        let mut result = Mcrl2Parser::parse(Rule::MultAct, spec).map_err(extend_parser_error)?;
+        let mut result = Mcrl2Parser::parse(Rule::MultActInput, spec).map_err(extend_parser_error)?;
         let root = result.next().expect("Could not parse mCRL2 multi-action");
 
         Ok(Mcrl2Parser::MultAct(ParseNode::new(root))?)
@@ -109,16 +111,20 @@ impl UntypedPres {
 }
 
 /// Parses a list of communication expressions from the given input string.
+///
+/// The whole input must be used, apart from surrounding whitespace and comments.
 pub fn parse_comm_expr_set(input: &str) -> Result<Vec<CommExpr>, MercError> {
-    let mut result = Mcrl2Parser::parse(Rule::CommExprSet, input).map_err(extend_parser_error)?;
+    let mut result = Mcrl2Parser::parse(Rule::CommExprSetInput, input).map_err(extend_parser_error)?;
     let root = result.next().expect("Could not parse communication expression set");
 
     Ok(Mcrl2Parser::CommExprSet(ParseNode::new(root))?)
 }
 
 /// Parses a list of action names from the given input string, for example those used in the hide operator.
+///
+/// The whole input must be used, apart from surrounding whitespace and comments.
 pub fn parse_action_names(input: &str) -> Result<Vec<String>, MercError> {
-    let mut result = Mcrl2Parser::parse(Rule::ActIdSet, input).map_err(extend_parser_error)?;
+    let mut result = Mcrl2Parser::parse(Rule::ActIdSetInput, input).map_err(extend_parser_error)?;
     let root = result.next().expect("Could not parse action name list");
 
     let names: Vec<ActionName> = Mcrl2Parser::ActIdSet(ParseNode::new(root))?;
@@ -126,8 +132,10 @@ pub fn parse_action_names(input: &str) -> Result<Vec<String>, MercError> {
 }
 
 /// Parses the action names for the allow operator from the given input string.
+///
+/// The whole input must be used, apart from surrounding whitespace and comments.
 pub fn parse_allow_action_names(input: &str) -> Result<Vec<MultiActionLabel>, MercError> {
-    let mut result = Mcrl2Parser::parse(Rule::MultActIdSet, input).map_err(extend_parser_error)?;
+    let mut result = Mcrl2Parser::parse(Rule::MultActIdSetInput, input).map_err(extend_parser_error)?;
     let root = result.next().expect("Could not parse allow set name list");
 
     Ok(Mcrl2Parser::MultActIdSet(ParseNode::new(root))?)

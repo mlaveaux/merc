@@ -1,5 +1,6 @@
 use indoc::indoc;
 use merc_syntax::DataExpr;
+use merc_syntax::MultiAction;
 use merc_syntax::StateFrmKind;
 use merc_syntax::StateFrmUnaryOp;
 use merc_syntax::UntypedDataSpecification;
@@ -11,6 +12,7 @@ use merc_syntax::SortExpressionKind;
 use merc_syntax::UntypedProcessSpecification;
 use merc_syntax::UntypedStateFrmSpec;
 use merc_syntax::parse_sortexpr;
+use merc_utilities::MercError;
 use merc_utilities::test_logger;
 use test_case::test_case;
 
@@ -476,6 +478,59 @@ fn empty_allow_and_comm_sets() {
     assert!(merc_syntax::parse_allow_action_names("{}").unwrap().is_empty());
     assert!(merc_syntax::parse_comm_expr_set("{ }\r\n").unwrap().is_empty());
     assert_eq!(merc_syntax::parse_comm_expr_set("{a|b -> c}").unwrap().len(), 1);
+}
+
+/// Parses `input` with the parse function of `rule`, and returns the printed result.
+fn parse_fragment(rule: Rule, input: &str) -> Result<String, MercError> {
+    Ok(match rule {
+        Rule::DataExpr => DataExpr::parse(input)?.to_string(),
+        Rule::MultAct => MultiAction::parse(input)?.to_string(),
+        Rule::CommExprSet => format!("{:?}", merc_syntax::parse_comm_expr_set(input)?),
+        Rule::ActIdSet => format!("{:?}", merc_syntax::parse_action_names(input)?),
+        Rule::MultActIdSet => format!("{:?}", merc_syntax::parse_allow_action_names(input)?),
+        _ => unreachable!("{rule:?} has no parse function of its own"),
+    })
+}
+
+/// The parse functions for a part of a specification reject input after that part, instead of
+/// returning the longest prefix that parses.
+#[test_case(Rule::DataExpr, "d1", ") garbage" ; "data expression and bracket")]
+#[test_case(Rule::DataExpr, "d1", "d2" ; "data expression and identifier")]
+#[test_case(Rule::DataExpr, "g", "[d1, d1 -> true](d1, d1)" ; "data expression and invalid function update")]
+#[test_case(Rule::MultAct, "tau", "garbage" ; "tau and identifier")]
+#[test_case(Rule::MultAct, "a(tt)", ") garbage" ; "multi action and bracket")]
+#[test_case(Rule::MultAct, "a|b", "|" ; "multi action and bar")]
+#[test_case(Rule::CommExprSet, "{a|b -> c}", "garbage" ; "comm set and identifier")]
+#[test_case(Rule::ActIdSet, "{a, b}", "}" ; "action names and bracket")]
+#[test_case(Rule::MultActIdSet, "{a, a|b}", "{c}" ; "allow set and second set")]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn trailing_input_is_rejected(rule: Rule, valid: &str, trailing: &str) {
+    parse_fragment(rule, valid).expect("the input without the trailing part should parse");
+
+    let input = format!("{valid} {trailing}");
+    if let Ok(result) = parse_fragment(rule, &input) {
+        panic!("'{input}' should be rejected, but parses to '{result}'");
+    }
+}
+
+/// Whitespace and comments around the input do not change the result.
+#[test_case(Rule::DataExpr, "f(d1) + 2" ; "data expression")]
+#[test_case(Rule::MultAct, "tau" ; "tau")]
+#[test_case(Rule::MultAct, "a(1)|b" ; "multi action")]
+#[test_case(Rule::CommExprSet, "{a|b -> c}" ; "comm set")]
+#[test_case(Rule::ActIdSet, "{a, b}" ; "action names")]
+#[test_case(Rule::MultActIdSet, "{a, a|b}" ; "allow set")]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn surrounding_whitespace_is_accepted(rule: Rule, input: &str) {
+    let parse =
+        |input: &str| parse_fragment(rule, input).unwrap_or_else(|error| panic!("'{input}' should parse: {error}"));
+
+    let expected = parse(input);
+    for padded in [format!("{input} \t\r\n"), format!("{input} % comment")] {
+        assert_eq!(parse(&padded), expected, "'{padded}' should parse as '{input}'");
+    }
+    // The result can contain spans, which a leading part shifts, so only check that it parses.
+    parse(&format!(" \t\n% comment\n{input}"));
 }
 
 /// A prefix operator binds tighter than an infix operator of its own level, so its operand stops

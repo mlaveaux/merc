@@ -51,6 +51,18 @@ MCRL2Spec = { SOI ~ (ActSpec | ConsSpec | EqnSpec | GlobVarSpec | ProcSpec | Ini
 /// Parsing an mCRL2 specification
 DataSpec = { SOI ~ DataSpecBody ~ EOI }
 
+/// Entry points to parse a part of a specification from the whole input. Other rules use the rules
+/// for these parts, so those cannot end with `EOI`.
+DataExprInput = _{ SOI ~ DataExpr ~ EOI }
+
+MultActInput = _{ SOI ~ MultAct ~ EOI }
+
+CommExprSetInput = _{ SOI ~ CommExprSet ~ EOI }
+
+ActIdSetInput = _{ SOI ~ ActIdSet ~ EOI }
+
+MultActIdSetInput = _{ SOI ~ MultActIdSet ~ EOI }
+
 /// The declarations of a data specification, without its own `SOI`/`EOI`.
 DataSpecBody = { (ConsSpec | EqnSpec | MapSpec | SortSpec | TypeVarSpec)* }
 
