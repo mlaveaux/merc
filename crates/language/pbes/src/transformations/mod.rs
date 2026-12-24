@@ -1,3 +1,4 @@
+mod normalise;
 mod one_point_rule_rewrite;
 mod order_quantified_variables;
 mod quantifiers_inside;
@@ -7,6 +8,7 @@ mod srf;
 mod srf_pbes;
 mod transformed_pbes;
 
+pub use normalise::normalise_pbes;
 pub use one_point_rule_rewrite::one_point_rule_rewrite;
 pub use quantifiers_inside::quantifiers_inside;
 pub use simple_expression::is_simple_expression;

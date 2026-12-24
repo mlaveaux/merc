@@ -10,6 +10,7 @@ use merc_utilities::MercError;
 
 use crate::IndexedPbes;
 use crate::Pbes;
+use crate::normalise_pbes;
 use crate::one_point_rule_rewrite;
 use crate::quantifiers_inside;
 use crate::simplify_pbes;
@@ -22,6 +23,10 @@ pub enum PbesTransformation {
     /// [merc_equations::instantiate_global_variables]. The solution of the PBES must not depend on
     /// these values.
     InstantiateGlobalVariables,
+
+    /// Moves the negations inwards and replaces the implications, see [normalise_pbes]. The
+    /// conversion to standard recursive form requires this.
+    Normalise,
 
     /// Absorbs the Boolean constants and removes the quantified variables that do not occur, see
     /// [simplify_pbes].
@@ -63,6 +68,8 @@ pub enum AppliedPbesTransformation {
         /// The value that was chosen for every global variable.
         assignments: VecSubstitution,
     },
+    /// See [PbesTransformation::Normalise].
+    Normalise,
     /// See [PbesTransformation::Simplify].
     Simplify,
     /// See [PbesTransformation::QuantifiersInside].
@@ -81,6 +88,7 @@ impl AppliedPbesTransformation {
     pub fn kind(&self) -> PbesTransformation {
         match self {
             Self::InstantiateGlobalVariables { .. } => PbesTransformation::InstantiateGlobalVariables,
+            Self::Normalise => PbesTransformation::Normalise,
             Self::Simplify => PbesTransformation::Simplify,
             Self::QuantifiersInside => PbesTransformation::QuantifiersInside,
             Self::OnePointRuleRewrite => PbesTransformation::OnePointRuleRewrite,
@@ -137,6 +145,7 @@ impl TransformedPbes {
     /// - two equations define the same propositional variable, or an instantiation does not match an
     ///   equation, see [IndexedPbes::new];
     /// - a global variable has a sort without a representative, or the result has global variables;
+    /// - [PbesTransformation::Normalise] fails, see [normalise_pbes];
     /// - a transformation comes after [PbesTransformation::ReplaceConstantsByVariables].
     pub fn new(
         pbes: &Pbes,
@@ -182,6 +191,10 @@ impl TransformedPbes {
                 let mut generator = RepresentativeGenerator::new(&data_specification);
                 let assignments = instantiate_global_variables(&mut self.pbes, |sort| generator.representative(sort))?;
                 AppliedPbesTransformation::InstantiateGlobalVariables { assignments }
+            }
+            PbesTransformation::Normalise => {
+                self.pbes = IndexedPbes::new(normalise_pbes(self.pbes.pbes())?)?;
+                AppliedPbesTransformation::Normalise
             }
             PbesTransformation::Simplify => {
                 self.pbes = IndexedPbes::new(simplify_pbes(self.pbes.pbes()))?;

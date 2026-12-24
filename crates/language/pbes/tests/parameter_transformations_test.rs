@@ -59,6 +59,7 @@ use merc_pbes::explore_pbes_parallel;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
+use merc_pbes::normalise_pbes;
 use merc_pbes::one_point_rule_rewrite;
 use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
@@ -642,6 +643,72 @@ fn test_random_exploration_agrees_with_the_solution() {
             }
         }
     });
+}
+
+/// Writes the connectives and quantifiers of `expr` with negations and implications, which keeps the
+/// solution. Every instantiation still occurs under an even number of negations.
+fn denormalise<R: Rng>(rng: &mut R, expr: &PbesExpression) -> PbesExpression {
+    let not = |expr: PbesExpression| PbesExpression::not(&expr);
+    fold_pbes_expr(&expr.copy(), &mut HashMap::new(), |expr, node| match node {
+        PbesFold::And(lhs, rhs) => not(PbesExpression::imp(&lhs, &not(rhs))),
+        PbesFold::Or(lhs, rhs) if rng.random() => PbesExpression::imp(&not(lhs), &rhs),
+        PbesFold::Or(lhs, rhs) => not(PbesExpression::and(&not(lhs), &not(rhs))),
+        PbesFold::Forall(variables, body) => not(PbesExpression::exists(&variables.to_vec(), &not(body))),
+        PbesFold::Exists(variables, body) => not(PbesExpression::forall(&variables.to_vec(), &not(body))),
+        PbesFold::Not(body) => not(body),
+        PbesFold::Imp(lhs, rhs) => PbesExpression::imp(&lhs, &rhs),
+        PbesFold::True | PbesFold::False | PbesFold::Data(_) | PbesFold::Instantiation(_) => expr.protect(),
+    })
+}
+
+/// Normalising keeps the solution, and leaves negations of data expressions only.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_normalise_keeps_the_solution() {
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
+    random_test(300, |rng| {
+        let mut input = random_pbes(rng, false);
+        let expected = solution(&input, &mut rewriter);
+        for equation in &mut input.equations {
+            equation.formula = denormalise(rng, &equation.formula);
+        }
+        assert_eq!(
+            solution(&input, &mut rewriter),
+            expected,
+            "denormalise is wrong for\n{input}"
+        );
+
+        let result = normalise_pbes(&input).expect("the PBES is monotone");
+        assert_eq!(
+            solution(&result, &mut rewriter),
+            expected,
+            "normalising\n{input}\ngives\n{result}"
+        );
+        for equation in &result.equations {
+            let violated = equation.formula.copy().any(|node| match node.kind() {
+                PbesKind::Not(body) => body.as_data().is_none(),
+                PbesKind::Imp(..) => true,
+                _ => false,
+            });
+            assert!(!violated, "normalising\n{input}\ngives\n{result}");
+        }
+    });
+}
+
+/// `X0 = !X0` is not monotone, and `X0 = !X0 => X0` is.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_normalise_rejects_a_negated_instantiation() {
+    let x = instantiation("X0", &[]);
+    let not_x = PbesExpression::not(&x);
+    let system = |formula: PbesExpression| pbes(vec![equation(FixpointSymbol::Nu, "X0", &[], formula)], &[]);
+
+    assert!(normalise_pbes(&system(not_x.clone())).is_err());
+    assert!(normalise_pbes(&system(PbesExpression::imp(&x, &x))).is_err());
+    let result = normalise_pbes(&system(PbesExpression::imp(&not_x, &x))).unwrap();
+    assert_eq!(result.equations[0].formula, x, "both operands are the same");
 }
 
 /// `exists a, b . a == b && X0(b, a)` and `forall a, b . !(a == b) || X0(b, a)` both become a
