@@ -59,6 +59,7 @@ members = [
     
     "tools/lps",
     "tools/lts",
+    "tools/pbes",
     "tools/rewrite",
     "tools/sym",
     "tools/vpg",

@@ -54,7 +54,6 @@ use merc_vpg::VertexIndex;
 use crate::FixpointSymbol;
 use crate::Pbes;
 use crate::PbesConnective;
-use crate::PbesEquation;
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesFold;
@@ -455,7 +454,8 @@ impl<'a> PbesExplorer<'a> {
         let pbes = transformed.pbes();
 
         let mut cache = HashMap::new();
-        let priorities = compute_priorities(&pbes.equations);
+        let symbols: Vec<FixpointSymbol> = pbes.equations.iter().map(|equation| equation.symbol).collect();
+        let priorities = compute_priorities(&symbols);
         let lowest_priority = Priority::new(priorities.iter().copied().min().unwrap_or(0));
         let equations = pbes
             .equations
@@ -837,14 +837,14 @@ fn check_normalised(pbes: &Pbes) -> Result<(), MercError> {
     Ok(())
 }
 
-/// Assigns every equation a priority from its alternation depth, so that the
-/// first equation has the highest priority, a `nu` equation an even and a `mu`
-/// equation an odd one, as in `merc-pbes`.
-fn compute_priorities(equations: &[PbesEquation]) -> Vec<usize> {
-    let mut depths = Vec::with_capacity(equations.len());
+/// Assigns every equation a priority from its alternation depth, so that the first equation has the
+/// highest priority, a `nu` equation an even and a `mu` equation an odd one, as in `merc-pbes`.
+/// The fixpoint symbols of the equations are `symbols`.
+pub(crate) fn compute_priorities(symbols: &[FixpointSymbol]) -> Vec<usize> {
+    let mut depths = Vec::with_capacity(symbols.len());
     let mut depth: usize = 0;
-    for (index, equation) in equations.iter().enumerate() {
-        if index > 0 && equation.symbol != equations[index - 1].symbol {
+    for (index, symbol) in symbols.iter().enumerate() {
+        if index > 0 && *symbol != symbols[index - 1] {
             depth += 1;
         }
         depths.push(depth);
@@ -853,9 +853,9 @@ fn compute_priorities(equations: &[PbesEquation]) -> Vec<usize> {
     // The outermost equation gets the highest priority, shifted by one if its parity does not
     // match its fixpoint symbol.
     let shift = usize::from(
-        equations
+        symbols
             .first()
-            .is_some_and(|equation| (equation.symbol == FixpointSymbol::Mu) == depth.is_multiple_of(2)),
+            .is_some_and(|symbol| (*symbol == FixpointSymbol::Mu) == depth.is_multiple_of(2)),
     );
     depths.iter().map(|&depth_of| depth - depth_of + shift).collect()
 }
@@ -1077,32 +1077,15 @@ pub fn explore_pbes_parallel(
 #[cfg(test)]
 mod tests {
     use crate::FixpointSymbol;
-    use crate::PbesEquation;
-    use crate::PbesExpression;
-    use crate::PropositionalVariable;
 
     use super::compute_priorities;
 
     #[test]
     fn test_compute_priorities() {
-        let priorities = |symbols: &[FixpointSymbol]| {
-            let equations: Vec<PbesEquation> = symbols
-                .iter()
-                .map(|&symbol| {
-                    PbesEquation::new(
-                        symbol,
-                        PropositionalVariable::new("X", &[]),
-                        PbesExpression::true_constant(),
-                    )
-                })
-                .collect();
-            compute_priorities(&equations)
-        };
-
         let (mu, nu) = (FixpointSymbol::Mu, FixpointSymbol::Nu);
-        assert_eq!(priorities(&[nu, mu, mu, nu]), [2, 1, 1, 0]);
-        assert_eq!(priorities(&[mu, nu]), [1, 0]);
-        assert_eq!(priorities(&[mu]), [1]);
-        assert!(priorities(&[]).is_empty());
+        assert_eq!(compute_priorities(&[nu, mu, mu, nu]), [2, 1, 1, 0]);
+        assert_eq!(compute_priorities(&[mu, nu]), [1, 0]);
+        assert_eq!(compute_priorities(&[mu]), [1]);
+        assert!(compute_priorities(&[]).is_empty());
     }
 }

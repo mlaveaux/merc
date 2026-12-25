@@ -1,0 +1,33 @@
+[package]
+name = "merc-pbes-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "merc-pbes-native"
+path = "src/main.rs"
+# Avoid a rustdoc output filename collision with the `merc_pbes` library crate.
+doc = false
+
+[features]
+# Allow `--backend sylvan` for symbolic exploration.
+sylvan = ["merc_symbolic/sylvan"]
+
+[dependencies]
+merc_explore = { workspace = true, features = ["clap"] }
+merc_pbes.workspace = true
+merc_rewriter = { workspace = true, features = ["clap"] }
+merc_symbolic = { workspace = true, features = ["clap"] }
+merc_tools.workspace = true
+merc_unsafety.workspace = true
+merc_utilities.workspace = true
+merc_vpg = { workspace = true, features = ["clap"] }
+
+clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

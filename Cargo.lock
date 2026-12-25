@@ -1228,6 +1228,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc-pbes-native"
+version = "3.0.0"
+dependencies = [
+ "clap",
+ "env_logger",
+ "log",
+ "merc_explore",
+ "merc_pbes",
+ "merc_rewriter",
+ "merc_symbolic",
+ "merc_tools",
+ "merc_unsafety",
+ "merc_utilities",
+ "merc_vpg",
+]
+
+[[package]]
 name = "merc-rewrite"
 version = "3.0.0"
 dependencies = [
@@ -1538,11 +1555,13 @@ dependencies = [
  "merc_macros",
  "merc_rewriter",
  "merc_sabre",
+ "merc_symbolic",
  "merc_syntax",
  "merc_typecheck",
  "merc_unsafety",
  "merc_utilities",
  "merc_vpg",
+ "oxidd",
  "rand",
  "rustc-hash 2.1.4",
  "test-case",

@@ -49,7 +49,10 @@ for equation in srf.equations() {
 ```
 
 A PBES can also be explored into a parity game with `explore_pbes`, or with
-several threads with `explore_pbes_parallel`.
+several threads with `explore_pbes_parallel`. A PBES in SRF can be explored
+into a symbolic parity game with `explore_pbes_symbolic_game`. The
+`merc-pbes-native` tool in `tools/pbes` exposes this, and solves the resulting
+game.
 
 ## Safety
 

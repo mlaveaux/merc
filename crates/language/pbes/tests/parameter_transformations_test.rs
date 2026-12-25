@@ -53,9 +53,13 @@ use merc_pbes::PbesShadowingError;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::SYMBOLIC_PBES_PREPROCESSING;
+use merc_pbes::SrfExplorer;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::explore_pbes_parallel;
+use merc_pbes::explore_pbes_symbolic;
+use merc_pbes::explore_pbes_symbolic_game;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
@@ -65,6 +69,7 @@ use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
+use merc_pbes::rename_shadowing_variables;
 use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::write_pbes;
@@ -76,12 +81,21 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
+use merc_symbolic::LddBackend;
+use merc_symbolic::ReachabilityOptions;
+use merc_symbolic::SatCount;
+use merc_symbolic::SummandGrouping;
+use merc_symbolic::SymbolicLpsOptions;
+use merc_symbolic::VariableOrder;
 use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
+use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::Player;
+use merc_vpg::solve_symbolic_zielonka;
 use merc_vpg::solve_zielonka;
+use merc_vpg::verify_symbolic_strategy;
 use rand::Rng;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
@@ -697,6 +711,39 @@ fn test_random_normalise_keeps_the_solution() {
     });
 }
 
+/// Renaming the variables that shadow another one keeps the solution, and leaves no shadowing.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_rename_shadowing_keeps_the_solution() {
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
+    // The solver of these tests only knows the variables of [NAMES], so the explorer solves the result.
+    let data_specification = bool_data_specification();
+    let shared = InnerDataRewriter::new(RewriterKind::default(), &data_specification).unwrap();
+
+    let mut renamed = 0;
+    random_test(if cfg!(debug_assertions) { 50 } else { 300 }, |rng| {
+        let mut input = random_pbes(rng, false);
+        input.data_specification = data_specification.clone();
+        let expected = solution(&input, &mut rewriter);
+        renamed += usize::from(input.check_no_shadowing().is_err());
+
+        let result = rename_shadowing_variables(&input);
+        assert_eq!(result.check_well_typed(), Ok(()), "for\n{input}");
+        assert_eq!(result.check_no_shadowing(), Ok(()), "for\n{input}");
+        let game = explore_pbes(&result, &shared, &[], None, ExplorationStrategy::Bfs, &Timing::new())
+            .unwrap_or_else(|error| panic!("{error}, for\n{result}"));
+        let (winning, _) = solve_zielonka(&game, false);
+        assert_eq!(
+            winning[Player::Even.to_index()][*game.initial_vertex()],
+            expected,
+            "renaming\n{input}\ngives\n{result}"
+        );
+    });
+    assert!(renamed > 0, "no generated PBES has shadowing");
+}
+
 /// `X0 = !X0` is not monotone, and `X0 = !X0 => X0` is.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
@@ -709,6 +756,82 @@ fn test_normalise_rejects_a_negated_instantiation() {
     assert!(normalise_pbes(&system(PbesExpression::imp(&x, &x))).is_err());
     let result = normalise_pbes(&system(PbesExpression::imp(&not_x, &x))).unwrap();
     assert_eq!(result.equations[0].formula, x, "both operands are the same");
+}
+
+/// Symbolic exploration and solving gives the solution, for every encoding and strategy.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_random_symbolic_exploration_agrees_with_the_solution() {
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
+    let data_specification = bool_data_specification();
+    let shared = InnerDataRewriter::new(RewriterKind::default(), &data_specification).unwrap();
+
+    let iterations = if cfg!(debug_assertions) { 20 } else { 100 };
+    random_test(iterations, |rng| {
+        let mut input = random_pbes(rng, false);
+        input.data_specification = data_specification.clone();
+        let expected = solution(&input, &mut rewriter);
+
+        let transformed = TransformedPbes::new(&input, &shared, SYMBOLIC_PBES_PREPROCESSING)
+            .expect("the PBES is well formed")
+            .to_pbes();
+        let srf = pbes_to_srf(&transformed, rng.random()).expect("the PBES is normalised");
+
+        let mut sizes = Vec::new();
+        for reset in [false, true] {
+            let storage = oxidd::ldd::new_manager(1 << 16, 1 << 14, rng.random_range(1..=2));
+            let encoding = SymbolicLpsOptions {
+                grouping: [SummandGrouping::None, SummandGrouping::Used, SummandGrouping::Simple]
+                    .choose(rng)
+                    .expect("there are groupings")
+                    .clone(),
+                order: if rng.random() {
+                    VariableOrder::WES
+                } else {
+                    VariableOrder::None
+                },
+            };
+            let options = ReachabilityOptions {
+                cached: rng.random(),
+                strategy: *[
+                    merc_symbolic::ExplorationStrategy::BreadthFirst,
+                    merc_symbolic::ExplorationStrategy::Chaining,
+                    merc_symbolic::ExplorationStrategy::Fixpoint,
+                    merc_symbolic::ExplorationStrategy::FixpointChaining,
+                    merc_symbolic::ExplorationStrategy::Saturation,
+                ]
+                .choose(rng)
+                .expect("there are strategies"),
+                ..Default::default()
+            };
+            let timing = Timing::new();
+
+            let explorer = || SrfExplorer::new(&srf, &shared, reset).expect("the SRF PBES is supported");
+            let result = explore_pbes_symbolic_game(&storage, explorer(), &encoding, &options, true, &timing)
+                .unwrap_or_else(|error| panic!("{error}, for\n{input}"));
+            let states = explore_pbes_symbolic(&storage, explorer(), &encoding, &options, &timing).unwrap();
+            let mut cache = Default::default();
+            let size = storage.len_cached(&result.vertices, &mut cache);
+            assert_eq!(size, storage.len_cached(&states, &mut cache));
+            sizes.push(size);
+
+            let game = ExtendedParityGame::new(result.game, result.initial_vertex, result.sinks);
+            let (winner, strategy) = solve_symbolic_zielonka(&game, false).unwrap();
+            verify_symbolic_strategy(&game.game, &game.initial_vertex, &strategy)
+                .unwrap_or_else(|error| panic!("{error}, for\n{input}"));
+            assert_eq!(
+                winner == Player::Even,
+                expected,
+                "with reset = {reset}, {encoding:?} and {options:?}, the game of\n{input}\nhas another solution"
+            );
+        }
+        let [SatCount::Exact(unchanged), SatCount::Exact(reset)] = sizes[..] else {
+            panic!("the game is small, but has {sizes:?} vertices");
+        };
+        assert!(reset <= unchanged, "resetting gives {sizes:?} vertices for\n{input}");
+    });
 }
 
 /// `exists a, b . a == b && X0(b, a)` and `forall a, b . !(a == b) || X0(b, a)` both become a

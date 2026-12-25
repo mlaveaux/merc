@@ -24,7 +24,9 @@ The `merc_ldd` crate has been removed in favour of the LDD implementation of
 supports chaining and saturation (following Ciardo) and summand grouping. The
 `merc-pbes` tool has been extended considerably. It can now explore PBES
 explicitly or symbolically into parity games, and solve them (`solve`,
-`solve-symbolic`). 
+`solve-symbolic`). The new `merc-pbes-native` tool explores and solves a PBES
+explicitly or symbolically (`solve-explicit`, `solve-symbolic`) with the
+rewriters of merc instead of those of mCRL2, also in parallel.
 
 The `merc-rewrite` tool can now parse full mCRL2 specifications and has a new
 `check` command to type check data specifications. `merc-lts` supports the

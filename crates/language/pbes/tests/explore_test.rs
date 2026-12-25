@@ -27,15 +27,22 @@ use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::RhsTransform;
+use merc_pbes::SYMBOLIC_PBES_PREPROCESSING;
+use merc_pbes::SrfExplorer;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::explore_pbes_parallel;
+use merc_pbes::explore_pbes_symbolic_game;
+use merc_pbes::pbes_to_srf;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
+use merc_symbolic::LddBackend;
+use merc_symbolic::ReachabilityOptions;
+use merc_symbolic::SymbolicLpsOptions;
 use merc_syntax::Quantifier;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
@@ -45,8 +52,10 @@ use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use merc_utilities::optimized_conjunction;
+use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::Player;
+use merc_vpg::solve_symbolic_zielonka;
 use merc_vpg::solve_zielonka;
 use test_case::test_case;
 
@@ -225,6 +234,77 @@ fn test_example() {
         assert_eq!(solve(&game), expected, "for {sigma:?}");
         assert_eq!(instantiations(&game).len(), 6, "X and Y for 1, 2 and 3");
     }
+}
+
+/// The winner of the initial vertex of the symbolic game of `pbes`, and its number of vertices.
+fn solve_symbolic(pbes: &Pbes, reset: bool) -> (Player, String) {
+    let rewriter = rewriter(pbes);
+    let pbes = TransformedPbes::new(pbes, &rewriter, SYMBOLIC_PBES_PREPROCESSING)
+        .unwrap()
+        .to_pbes();
+    let srf = pbes_to_srf(&pbes, true).unwrap();
+    let storage = oxidd::ldd::new_manager(1 << 16, 1 << 14, 1);
+    let result = explore_pbes_symbolic_game(
+        &storage,
+        SrfExplorer::new(&srf, &rewriter, reset).unwrap(),
+        &SymbolicLpsOptions::default(),
+        &ReachabilityOptions::default(),
+        false,
+        &Timing::new(),
+    )
+    .unwrap();
+    let count = storage
+        .len_cached(&result.vertices, &mut Default::default())
+        .to_string();
+    let game = ExtendedParityGame::new(result.game, result.initial_vertex, result.sinks);
+    (solve_symbolic_zielonka(&game, true).unwrap().0, count)
+}
+
+/// As [test_example], explored symbolically.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_symbolic_example() {
+    for (sigma, expected) in [(FixpointSymbol::Nu, Player::Even), (FixpointSymbol::Mu, Player::Odd)] {
+        for reset in [false, true] {
+            assert_eq!(
+                solve_symbolic(&example(sigma), reset),
+                (expected, "6".to_string()),
+                "for {sigma:?} and reset = {reset}, X and Y for 1, 2 and 3"
+            );
+        }
+    }
+}
+
+/// `nu X(n: Nat) = Y && (is_three(n) || X(next(n, one)))` and `nu Y = Y`: the value of `n` is irrelevant
+/// for `Y`, so the vertices of `Y` are only equal when it is reset.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_symbolic_reset_of_irrelevant_parameters() {
+    let data = example_data_specification();
+    let n = nat("n");
+    let next = apply(&data, "next", &[n.clone().into(), mapping(&data, "one").into()]);
+    let stop = apply(&data, "is_three", &[n.clone().into()]);
+    let x = optimized_conjunction([
+        instantiation("Y", &[]),
+        PbesExpression::or(&stop.into(), &instantiation("X", &[next])),
+    ]);
+    let pbes = complete_pbes(
+        data.clone(),
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &[n]), x),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", &[]),
+                instantiation("Y", &[]),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[mapping(&data, "one").into()]),
+    );
+
+    // X(1), X(2) and X(3), each with a Y of its own, or a shared one.
+    assert_eq!(solve_symbolic(&pbes, false), (Player::Even, "6".to_string()));
+    assert_eq!(solve_symbolic(&pbes, true), (Player::Even, "4".to_string()));
 }
 
 /// `exists n, m: Nat . guard(one, n) && X`: `m` does not occur, so the explorer removes it instead of

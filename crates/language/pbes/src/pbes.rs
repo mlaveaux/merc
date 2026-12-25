@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 
 use ahash::AHashSet;
 use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortNormaliser;
@@ -112,11 +113,27 @@ impl Pbes {
         )
     }
 
-    /// The names of all variables that occur in this PBES, free or bound.
+    /// The names of all variables in this PBES, free or bound, also those that a binder declares
+    /// without using them.
     pub(crate) fn variable_names(&self) -> AHashSet<String> {
         let mut variables = AHashSet::new();
-        for expression in self.data_expressions() {
-            collect_variables(&expression, &mut variables);
+        let expressions = self.data_expressions();
+        let mut visited = AHashSet::new();
+        for expression in &expressions {
+            collect_variables(expression, &mut variables);
+            let _: Option<()> = expression.copy().visit_distinct(&mut visited, |_, kind| {
+                match kind {
+                    DataExpressionKind::Abstraction(binder) => variables.extend(binder.variables().iter()),
+                    DataExpressionKind::WhereClause(clause) => variables.extend(
+                        clause
+                            .declarations()
+                            .iter()
+                            .map(|declaration| declaration.variable().protect()),
+                    ),
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
         }
         variables.iter().map(|variable| variable.name().to_string()).collect()
     }

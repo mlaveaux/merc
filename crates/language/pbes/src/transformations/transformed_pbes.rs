@@ -13,6 +13,7 @@ use crate::Pbes;
 use crate::normalise_pbes;
 use crate::one_point_rule_rewrite;
 use crate::quantifiers_inside;
+use crate::rename_shadowing_variables;
 use crate::simplify_pbes;
 use crate::transformations::order_quantified_variables::order_quantified_variables;
 
@@ -23,6 +24,10 @@ pub enum PbesTransformation {
     /// [merc_equations::instantiate_global_variables]. The solution of the PBES must not depend on
     /// these values.
     InstantiateGlobalVariables,
+
+    /// Renames the quantified variables that shadow another variable, see
+    /// [rename_shadowing_variables]. The conversion to standard recursive form requires this.
+    RenameShadowing,
 
     /// Moves the negations inwards and replaces the implications, see [normalise_pbes]. The
     /// conversion to standard recursive form requires this.
@@ -60,6 +65,16 @@ pub const EXPLICIT_PBES_PREPROCESSING: &[PbesTransformation] = &[
     PbesTransformation::ReplaceConstantsByVariables,
 ];
 
+/// The usual transformations before converting a PBES to standard recursive form and exploring it
+/// symbolically, in the order in which they are applied.
+pub const SYMBOLIC_PBES_PREPROCESSING: &[PbesTransformation] = &[
+    PbesTransformation::InstantiateGlobalVariables,
+    PbesTransformation::RenameShadowing,
+    PbesTransformation::Normalise,
+    PbesTransformation::Simplify,
+    PbesTransformation::OnePointRuleRewrite,
+];
+
 /// A transformation that has been applied, with the information that it produced.
 #[derive(Clone)]
 pub enum AppliedPbesTransformation {
@@ -68,6 +83,8 @@ pub enum AppliedPbesTransformation {
         /// The value that was chosen for every global variable.
         assignments: VecSubstitution,
     },
+    /// See [PbesTransformation::RenameShadowing].
+    RenameShadowing,
     /// See [PbesTransformation::Normalise].
     Normalise,
     /// See [PbesTransformation::Simplify].
@@ -88,6 +105,7 @@ impl AppliedPbesTransformation {
     pub fn kind(&self) -> PbesTransformation {
         match self {
             Self::InstantiateGlobalVariables { .. } => PbesTransformation::InstantiateGlobalVariables,
+            Self::RenameShadowing => PbesTransformation::RenameShadowing,
             Self::Normalise => PbesTransformation::Normalise,
             Self::Simplify => PbesTransformation::Simplify,
             Self::QuantifiersInside => PbesTransformation::QuantifiersInside,
@@ -191,6 +209,10 @@ impl TransformedPbes {
                 let mut generator = RepresentativeGenerator::new(&data_specification);
                 let assignments = instantiate_global_variables(&mut self.pbes, |sort| generator.representative(sort))?;
                 AppliedPbesTransformation::InstantiateGlobalVariables { assignments }
+            }
+            PbesTransformation::RenameShadowing => {
+                self.pbes = IndexedPbes::new(rename_shadowing_variables(self.pbes.pbes()))?;
+                AppliedPbesTransformation::RenameShadowing
             }
             PbesTransformation::Normalise => {
                 self.pbes = IndexedPbes::new(normalise_pbes(self.pbes.pbes())?)?;
