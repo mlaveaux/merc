@@ -23,6 +23,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
+use merc_data::BinderType;
+use merc_data::DataAbstraction;
 use merc_data::DataApplication;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
@@ -742,6 +744,47 @@ fn test_random_rename_shadowing_keeps_the_solution() {
         );
     });
     assert!(renamed > 0, "no generated PBES has shadowing");
+}
+
+/// Only the free occurrences of a renamed variable change: `a && a` is not simplified, and a data quantifier
+/// that binds `a` again keeps its name. The name `a_0` is not used, since a data quantifier declares it.
+#[test]
+fn test_rename_shadowing_only_substitutes() {
+    let bool_variable = |name: &str| DataVariable::with_sort(name, SortExpression::bool().copy());
+    let exists = |variable: &DataVariable, body: DataExpression| -> DataExpression {
+        DataAbstraction::new(BinderType::Exists, std::slice::from_ref(variable), body).into()
+    };
+    let a = bool_variable("a");
+    let unused = bool_variable("a_0");
+    // The equation `X0(a) = val(a) && exists a . body`, with the inner variable named `inner`.
+    let system = |inner: &DataVariable| {
+        let value = DataExpression::from(inner.clone());
+        let body = [
+            DataExpression::and(&value, &value),
+            exists(&a, DataExpression::from(a.clone())),
+            exists(&unused, value.clone()),
+        ]
+        .into_iter()
+        .fold(instantiation("X0", &[value]), |body, data| {
+            PbesExpression::and(&body, &data.into())
+        });
+        let quantified = PbesExpression::exists(std::slice::from_ref(inner), &body);
+        pbes(
+            vec![equation(
+                FixpointSymbol::Nu,
+                "X0",
+                std::slice::from_ref(&a),
+                PbesExpression::and(&DataExpression::from(a.clone()).into(), &quantified),
+            )],
+            &[DataExpression::bool_literal(true)],
+        )
+    };
+
+    let result = rename_shadowing_variables(&system(&a));
+    assert_eq!(
+        result.equations[0].formula,
+        system(&bool_variable("a_1")).equations[0].formula
+    );
 }
 
 /// `X0 = !X0` is not monotone, and `X0 = !X0 => X0` is.
