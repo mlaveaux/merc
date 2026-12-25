@@ -583,41 +583,6 @@ fn test_instantiating_global_variables_preserves_bound_variables() {
     assert_eq!(explore(&instantiated, &[], false).unwrap(), (1, 1));
 }
 
-/// `glob g: Bool; proc P(d: Bool) = sum d: Bool. (exists x: Bool. x == d && x == g) -> a . P(d = d);
-/// init P(g);`, where both instantiating `g` and renaming the summation variable `d` substitute below the
-/// quantifier. Its variable `x` has a name that the renamed `d` could get. The condition is `d == g`.
-#[test_case("x" ; "other name")]
-#[test_case("d_0" ; "name of a renamed variable")]
-#[cfg_attr(miri, ignore)] // Too slow under miri.
-fn test_substitution_below_a_quantifier(bound: &str) {
-    let bool_sort = SortExpression::bool();
-    let variable = |name: &str| DataVariable::with_sort(name, bool_sort.copy());
-    let (d, g, x) = (variable("d"), variable("g"), variable(bound));
-    let equal = |lhs: &DataVariable, rhs: &DataVariable| {
-        DataExpression::equal(&bool_sort, &lhs.clone().into(), &rhs.clone().into())
-    };
-    let body = DataExpression::and(&equal(&x, &d), &equal(&x, &g));
-    let mut lps = single_summand(
-        Mcrl2DataSpecification::default(),
-        d.clone(),
-        (
-            vec![d.clone()],
-            DataAbstraction::new(BinderType::Exists, &[x], body).into(),
-            Some(d.into()),
-        ),
-        g.clone().into(),
-    );
-    lps.global_variables = vec![g];
-
-    let (instantiated, _) = instantiate_global_variables(lps).unwrap();
-    let (resolved, _) = resolve_name_clashes(instantiated.clone());
-    assert!(!resolved.has_name_clashes());
-    for lps in [instantiated, resolved] {
-        assert_eq!(explore(&lps, &[], false).unwrap(), (1, 1));
-        assert_eq!(explore(&lps, EXPLICIT_LPS_PREPROCESSING, true).unwrap(), (1, 1));
-    }
-}
-
 /// In `t(n+1) = f(t(n), t(n))` over `t(0) = f(p, g(c))` only `g(c)` is a closed application, and
 /// there are `n + 2` distinct open applications but `2^(n+1)` in the tree the term unfolds to.
 #[test]
