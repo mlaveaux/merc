@@ -72,8 +72,10 @@ pub trait InnerRewriter: Sync {
 /// A [Rewriter] that borrows an [InnerRewriter] and a context of it, for example to use a shared
 /// rewriter where a [Rewriter] is expected.
 pub struct BoundRewriter<'a, R: InnerRewriter> {
-    rewriter: &'a R,
-    context: &'a mut R::Context,
+    /// The shared rewriter.
+    pub rewriter: &'a R,
+    /// The context that `rewriter` created.
+    pub context: &'a mut R::Context,
 }
 
 impl<'a, R: InnerRewriter> BoundRewriter<'a, R> {

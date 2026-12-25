@@ -814,6 +814,87 @@ fn test_nested_quantifiers_are_enumerated_together() {
     );
 }
 
+/// `nu X = forall n: Nat . large(n) || (exists m: Nat . below(m, n) && Y(n, m)) || Y(n, n)`, explored
+/// without merging the quantifiers: the solutions of the inner guard are enumerated for every
+/// solution of the outer one, and `n` keeps its value after the inner enumeration.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_nested_quantifiers_are_enumerated_for_every_outer_solution() {
+    let data = data_specification(
+        "
+        map large: Nat -> Bool;
+            below: Nat # Nat -> Bool;
+        var n, m: Nat;
+        eqn large(n) = 3 < n;
+            below(m, n) = m < n;
+    ",
+    );
+    let parameters = [nat("n"), nat("m")];
+    let [n, m] = parameters.clone().map(DataExpression::from);
+    let inner = PbesExpression::exists(
+        &parameters[1..],
+        &PbesExpression::and(
+            &apply(&data, "below", &[m.clone(), n.clone()]).into(),
+            &instantiation("Y", &[n.clone(), m]),
+        ),
+    );
+    let x = PbesExpression::forall(
+        &parameters[..1],
+        &PbesExpression::or(
+            &apply(&data, "large", std::slice::from_ref(&n)).into(),
+            &PbesExpression::or(&inner, &instantiation("Y", &[n.clone(), n])),
+        ),
+    );
+    let pbes = complete_pbes(
+        data,
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &[]), x),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", &parameters),
+                PbesExpression::true_constant(),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[]),
+    );
+
+    let game = explore_with(&pbes, false).unwrap();
+    assert_eq!(solve(&game), Player::Even);
+    assert_eq!(
+        instantiations(&game).len(),
+        11,
+        "X, and Y for the ten pairs with m <= n < 4"
+    );
+}
+
+/// `exists n: Nat . large(n)` and `forall n: Nat . small(n)`, with `large(n) = 1 < n` and
+/// `small(n) = n < 2`: the guards `large(n)` and `!small(n)` have infinitely many solutions, and the
+/// first one decides the quantifier.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_enumeration_stops_when_the_quantifier_is_decided() {
+    let data = data_specification("map large, small: Nat -> Bool; var n: Nat; eqn large(n) = 1 < n; small(n) = n < 2;");
+    let n = nat("n");
+    let [large, small] = ["large", "small"].map(|name| apply(&data, name, &[n.clone().into()]).into());
+    for (formula, expected) in [
+        (PbesExpression::exists(std::slice::from_ref(&n), &large), Player::Even),
+        (PbesExpression::forall(std::slice::from_ref(&n), &small), Player::Odd),
+    ] {
+        let pbes = complete_pbes(
+            data.clone(),
+            Vec::new(),
+            vec![PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("X", &[]),
+                formula,
+            )],
+            PropositionalVariableInstantiation::new("X", &[]),
+        );
+        assert_eq!(solve(&explore_with(&pbes, false).unwrap()), expected, "for {pbes}");
+    }
+}
+
 /// The instantiations of `game` with their owner, priority and winner, the instantiations among their
 /// successors, the label of the initial vertex, and the numbers of vertices and edges. Games that only differ in the numbering of their
 /// vertices have the same description.

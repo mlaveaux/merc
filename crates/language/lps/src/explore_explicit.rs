@@ -47,9 +47,7 @@ use merc_lts::PerStateDedup;
 use merc_lts::TransitionLabel;
 use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
-use merc_sabre::BoundRewriter;
 use merc_sabre::InnerRewriter;
-use merc_sabre::Rewriter;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
@@ -679,9 +677,9 @@ impl<'r> LPS for ExplicitLinearProcessSpecification<'r> {
 
 /// Rewrites the effects of `summand` under the substitution of its variables by `image`, and
 /// reports the resulting transition.
-fn report_solution<R, F>(
+fn report_solution<F>(
     summand: &ExplicitSummand<'_>,
-    rewriter: &mut R,
+    context: &mut DataRewriterContext,
     image: &[DataExpression],
     values: &mut ConcurrentTermSetWriter,
     labels: &mut HashMap<ATerm, LpsMultiActionLabel>,
@@ -689,12 +687,11 @@ fn report_solution<R, F>(
     report: &mut F,
 ) -> Result<(), MercError>
 where
-    R: Rewriter,
     F: FnMut(&LpsMultiActionLabel, &[usize]) -> Result<(), MercError>,
 {
     let sigma = SliceSubstitution::new(&summand.variables, image);
     for (&position, write) in summand.write_indices.iter().zip(&summand.writes) {
-        let value = rewriter.rewrite_with(write, &sigma);
+        let value = summand.rewriter.rewrite_with(context, write, &sigma);
         next_state[position] = values.insert(&value);
     }
 
@@ -707,7 +704,7 @@ where
                 ATermList::from_double_iter(
                     arguments
                         .iter()
-                        .map(|argument| rewriter.rewrite_with(argument, &sigma))
+                        .map(|argument| summand.rewriter.rewrite_with(context, argument, &sigma))
                         .collect::<Vec<_>>()
                         .into_iter(),
                 ),
@@ -715,7 +712,7 @@ where
         })
         .collect();
     let time = match &summand.time {
-        Some(time) => rewriter.rewrite_with(time, &sigma),
+        Some(time) => summand.rewriter.rewrite_with(context, time, &sigma),
         None => undefined_real(),
     };
     let term: ATerm = multi_action_term(action_terms, &time).into();
@@ -784,17 +781,16 @@ impl Summand for ExplicitSummand<'_> {
             if !is_bool_literal(&condition, true) {
                 return Err(undecided_condition(&condition));
             }
-            let mut rewriter = BoundRewriter::new(self.rewriter, rewriter_context);
-            return report_solution(self, &mut rewriter, image, values, labels, next_state, &mut report);
+            return report_solution(self, rewriter_context, image, values, labels, next_state, &mut report);
         }
 
         let outcome = self.rewriter.enumerate_normalized(
             rewriter_context,
             &self.summation_variables,
             condition,
-            |rewriter, solution| {
+            |_rewriter, context, solution| {
                 image[..num_summation_variables].clone_from_slice(solution.values());
-                match report_solution(self, rewriter, image, values, labels, next_state, &mut report) {
+                match report_solution(self, context, image, values, labels, next_state, &mut report) {
                     Ok(()) => ControlFlow::Continue(()),
                     Err(error) => ControlFlow::Break(error),
                 }

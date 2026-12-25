@@ -69,7 +69,7 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
         &mut rewriter,
         &[m_var],
         &body,
-        |_rewriter, sol| -> ControlFlow<()> {
+        |_rewriter, _context, sol| -> ControlFlow<()> {
             solutions.push(sol.values().to_vec());
             ControlFlow::Continue(())
         },

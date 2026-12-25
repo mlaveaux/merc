@@ -12,6 +12,8 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::OwnerId;
 use merc_sabre::Rewriter;
 use merc_unsafety::NoCloneArc;
@@ -244,24 +246,24 @@ impl Enumerator {
 
     /// Enumerates every ground substitution `σ` of `vars` for which
     /// `rewrite(body, σ)` is the `Bool` literal `true`, reporting each one to
-    /// `consume`.
+    /// `consume`, together with the rewriter and its context.
     ///
     /// Runs to exhaustion or until `consume` returns [`ControlFlow::Break`];
     /// **never bounded by [`EnumerationLimits`]** — see that type's doc
     /// comment for why. Intended for `sum`-variable successor generation,
     /// where every solution is wanted and a truncated result would be an
     /// unsound state space.
-    pub fn enumerate<R: Rewriter, F, B>(
+    pub fn enumerate<R: InnerRewriter, F, B>(
         &self,
         context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
-        rewriter: &mut R,
+        rewriter: &mut BoundRewriter<'_, R>,
         vars: &[DataVariable],
         body: &DataExpression,
         consume: F,
     ) -> Outcome<B>
     where
-        F: FnMut(&mut R, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&R, &mut R::Context, &Solution<'_>) -> ControlFlow<B>,
     {
         let body = rewriter.rewrite(body);
         self.enumerate_normalized(context, frame, rewriter, vars, body, consume)
@@ -269,23 +271,29 @@ impl Enumerator {
 
     /// Same as [`Self::enumerate`], but for a `body` the caller has already
     /// rewritten to normal form.
-    pub fn enumerate_normalized<R: Rewriter, F, B>(
+    pub fn enumerate_normalized<R: InnerRewriter, F, B>(
         &self,
         context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
-        rewriter: &mut R,
+        rewriter: &mut BoundRewriter<'_, R>,
         vars: &[DataVariable],
         body: DataExpression,
-        consume: F,
+        mut consume: F,
     ) -> Outcome<B>
     where
-        F: FnMut(&mut R, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&R, &mut R::Context, &Solution<'_>) -> ControlFlow<B>,
     {
         frame.bindings_arena.clear();
         self.drive(
-            context, frame, rewriter, vars, body, false, // reject on `false`, accept on `true`
+            context,
+            frame,
+            rewriter,
+            vars,
+            body,
+            false, // reject on `false`, accept on `true`
             false, // limits never apply
-            None, consume,
+            None,
+            |bound, solution| consume(bound.rewriter, bound.context, solution),
         )
     }
 

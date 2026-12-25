@@ -31,6 +31,7 @@ use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
 use merc_sabre::InnerRewriter;
 use merc_sabre::utilities::RewriteSubstitution;
+use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
 use merc_utilities::Boolean;
@@ -143,47 +144,58 @@ fn owner(psi: &PbesExpression) -> Player {
 /// turned into vertices, see [PbesExplorer::new]. The threads of a parallel exploration share it.
 pub type RhsTransform<'a> = &'a (dyn Fn(&PropositionalVariableInstantiation, PbesExpression) -> PbesExpression + Sync);
 
-/// The values of the variables that are in scope while a right-hand side is instantiated. A later
-/// binding shadows the earlier ones of the same variable.
-///
-/// A variable that is bound to itself is free. Every other value is closed and in normal form.
-#[derive(Default)]
-struct Environment {
-    bindings: Vec<(DataVariable, DataExpression)>,
+/// The values of the variables that are in scope while a right-hand side is instantiated, as a chain
+/// of scopes that borrow their bindings. A binding shadows those of the same variable in the outer
+/// scopes. Every value is closed and in normal form.
+struct Environment<'a> {
+    outer: Option<&'a Environment<'a>>,
+    variables: &'a [DataVariable],
+    /// The value of every variable, at the same index.
+    values: &'a [DataExpression],
 }
 
-impl Environment {
-    /// Adds a binding for every variable.
-    fn bind<'a, V, E>(&mut self, variables: V, values: E)
-    where
-        V: IntoIterator<Item = &'a DataVariable>,
-        E: IntoIterator<Item = DataExpression>,
-    {
-        self.bindings.extend(variables.into_iter().cloned().zip(values));
+impl<'a> Environment<'a> {
+    /// The outermost scope.
+    fn new(variables: &'a [DataVariable], values: &'a [DataExpression]) -> Self {
+        debug_assert_eq!(variables.len(), values.len(), "every variable has a value");
+        Environment {
+            outer: None,
+            variables,
+            values,
+        }
     }
 
-    /// Adds bindings that make the variables free.
-    fn bind_free(&mut self, variables: &[DataVariable]) {
-        self.bind(variables, variables.iter().cloned().map(DataExpression::from));
+    /// A scope inside this one.
+    fn nested<'b>(&'b self, variables: &'b [DataVariable], values: &'b [DataExpression]) -> Environment<'b> {
+        Environment {
+            outer: Some(self),
+            ..Environment::new(variables, values)
+        }
+    }
+
+    /// This scope and the ones around it, from the inside out.
+    fn scopes(&self) -> impl Iterator<Item = &Environment<'a>> {
+        iter::successors(Some(self), |scope| scope.outer)
     }
 }
 
-impl RewriteSubstitution for Environment {
+impl RewriteSubstitution for Environment<'_> {
     fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        self.scopes().all(|scope| scope.variables.is_empty())
     }
 
     fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
-        self.bindings
-            .iter()
-            .rev()
-            .find(|(bound, _)| bound.copy() == *variable)
-            .map(|(_, value)| value.copy())
+        self.scopes().find_map(|scope| {
+            let index = scope.variables.iter().rposition(|bound| bound.copy() == *variable)?;
+            Some(scope.values[index].copy())
+        })
     }
 
     fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
-        for (variable, value) in &self.bindings {
-            f(&variable.copy(), &value.copy());
+        for scope in self.scopes() {
+            for (variable, value) in scope.variables.iter().zip(scope.values) {
+                f(&variable.copy(), &value.copy());
+            }
         }
     }
 }
@@ -304,7 +316,8 @@ impl RightHandSides {
 /// The right-hand side of an instantiation is instantiated with the given rewriter, and its
 /// quantifiers are eliminated by enumerating the solutions of their data guard: the data conjuncts
 /// of the body of an `exists`, or the negated data disjuncts of the body of a `forall`. The
-/// variables are enumerated in the order in which the quantifier lists them.
+/// variables are enumerated in the order in which the quantifier lists them, until a solution decides
+/// the quantifier.
 ///
 /// The explorer first prepares its input, see [TransformedPbes::new], and
 /// [PbesExplorer::transformed] gives the result.
@@ -312,8 +325,8 @@ impl RightHandSides {
 /// # Preconditions
 ///
 /// - The preconditions of [TransformedPbes::new].
-/// - Every guard that is reached has finitely many solutions; otherwise the exploration does not
-///   terminate. For example, the guard `n < m && m < 3` restricts both variables, but not when
+/// - Every guard that is reached has finitely many solutions; otherwise the exploration only
+///   terminates when one of the solutions decides the quantifier. For example, the guard `n < m && m < 3` restricts both variables, but not when
 ///   they are bound by nested quantifiers, until [quantifiers_inside](crate::quantifiers_inside)
 ///   merges these.
 ///
@@ -389,8 +402,6 @@ impl StateWriter {
 pub struct PbesContext {
     /// The context of the rewriter of the explorer.
     rewriter: DataRewriterContext,
-    /// The variables in scope of the right-hand side that is instantiated.
-    environment: Environment,
     /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
     /// operands are its successors.
     prepared: Option<Result<(PbesVertex, PbesExpression), MercError>>,
@@ -550,13 +561,14 @@ impl<'a> PbesExplorer<'a> {
                 };
                 let instantiation = PropositionalVariableInstantiation::with_name(&equation.name, &arguments);
 
-                context.environment.bindings.clear();
-                let constants = &equation.constants;
-                context
-                    .environment
-                    .bind(constants.variables(), constants.values().iter().cloned());
-                context.environment.bind(&equation.parameters, arguments);
-                let mut psi = instantiate(&self.right_hand_sides, equation.rhs, self.rewriter, context)?;
+                let constants = Environment::new(equation.constants.variables(), equation.constants.values());
+                let mut psi = instantiate(
+                    &self.right_hand_sides,
+                    equation.rhs,
+                    self.rewriter,
+                    &mut context.rewriter,
+                    &constants.nested(&equation.parameters, &arguments),
+                )?;
                 if let Some(transform) = self.transform {
                     psi = transform(&instantiation, psi);
                 }
@@ -612,19 +624,18 @@ fn constant(value: bool) -> PbesExpression {
     }
 }
 
-/// Replaces the variables of the node `index` of `right_hand_sides` by their values in the environment, rewrites its data
-/// expressions to normal form, and eliminates its quantifiers.
-///
-/// The environment is the same afterwards, unless an error is returned.
+/// Replaces the variables of the node `index` of `right_hand_sides` by their values in the
+/// environment, rewrites its data expressions to normal form, and eliminates its quantifiers.
 fn instantiate(
     right_hand_sides: &RightHandSides,
     index: RhsIndex,
     rewriter: &InnerDataRewriter,
-    context: &mut PbesContext,
+    context: &mut DataRewriterContext,
+    environment: &Environment<'_>,
 ) -> Result<PbesExpression, MercError> {
     match &right_hand_sides.nodes[index] {
         Rhs::Data(data) => {
-            let result = rewriter.rewrite_with(&mut context.rewriter, data, &context.environment);
+            let result = rewriter.rewrite_with(context, data, environment);
             if result.is_true() || result.is_false() {
                 Ok(result.into())
             } else {
@@ -634,19 +645,25 @@ fn instantiate(
         Rhs::Instantiation(name, arguments) => {
             let arguments: Vec<DataExpression> = arguments
                 .iter()
-                .map(|argument| rewriter.rewrite_with(&mut context.rewriter, argument, &context.environment))
+                .map(|argument| rewriter.rewrite_with(context, argument, environment))
                 .collect();
             Ok(PropositionalVariableInstantiation::with_name(name, &arguments).into())
         }
-        Rhs::Not(body) => Ok(optimized_not(instantiate(right_hand_sides, *body, rewriter, context)?)),
+        Rhs::Not(body) => Ok(optimized_not(instantiate(
+            right_hand_sides,
+            *body,
+            rewriter,
+            context,
+            environment,
+        )?)),
         Rhs::Imp(lhs, rhs) => Ok(optimized_implies(
-            instantiate(right_hand_sides, *lhs, rewriter, context)?,
-            instantiate(right_hand_sides, *rhs, rewriter, context)?,
+            instantiate(right_hand_sides, *lhs, rewriter, context, environment)?,
+            instantiate(right_hand_sides, *rhs, rewriter, context, environment)?,
         )),
         Rhs::Chain(connective, operands) => {
             let mut result = constant(*connective == PbesConnective::And);
             for operand in operands {
-                let operand = instantiate(right_hand_sides, *operand, rewriter, context)?;
+                let operand = instantiate(right_hand_sides, *operand, rewriter, context, environment)?;
                 if combine(*connective, &mut result, operand).is_break() {
                     break;
                 }
@@ -665,16 +682,26 @@ fn instantiate(
                 Quantifier::Forall => PbesConnective::And,
             };
             let mut result = constant(connective == PbesConnective::And);
-            let scope = context.environment.bindings.len();
-            for values in solutions(variables, guard, rewriter, context)? {
-                context.environment.bind(variables, values);
-                let instance = instantiate(right_hand_sides, *rest, rewriter, context)?;
-                context.environment.bindings.truncate(scope);
-                if combine(connective, &mut result, instance).is_break() {
-                    break;
+            // The quantified variables are free in the guard, so they hide the outer ones.
+            let guard = rewriter.rewrite_with(context, guard, &Shadowed::new(environment, variables));
+            let outcome = rewriter.enumerate_normalized(context, variables, guard, |rewriter, context, solution| {
+                let environment = environment.nested(variables, solution.values());
+                match instantiate(right_hand_sides, *rest, rewriter, context, &environment) {
+                    Ok(instance) => combine(connective, &mut result, instance).map_break(Ok),
+                    Err(error) => ControlFlow::Break(Err(error)),
+                }
+            });
+            match outcome {
+                Outcome::Exhausted | Outcome::Stopped(Ok(())) => Ok(result),
+                Outcome::Stopped(Err(error)) => Err(error),
+                Outcome::LimitReached => unreachable!("enumerate is never bounded by limits"),
+                Outcome::Undecided(expr) => {
+                    Err(format!("The guard of a quantifier rewrites to {expr}, which is not true or false").into())
+                }
+                Outcome::NotEnumerable(variable, reason) => {
+                    Err(format!("Cannot enumerate the values of {variable}: {reason:?}").into())
                 }
             }
-            Ok(result)
         }
     }
 }
@@ -703,36 +730,6 @@ fn combine(connective: PbesConnective, result: &mut PbesExpression, operand: Pbe
     }
 }
 
-/// The values of `variables` for which `guard` is true in the environment.
-fn solutions(
-    variables: &[DataVariable],
-    guard: &DataExpression,
-    rewriter: &InnerDataRewriter,
-    context: &mut PbesContext,
-) -> Result<Vec<Vec<DataExpression>>, MercError> {
-    let scope = context.environment.bindings.len();
-    context.environment.bind_free(variables);
-    let guard = rewriter.rewrite_with(&mut context.rewriter, guard, &context.environment);
-    context.environment.bindings.truncate(scope);
-
-    let mut solutions = Vec::new();
-    let outcome = rewriter.enumerate_normalized(&mut context.rewriter, variables, guard, |_, solution| {
-        solutions.push(solution.values().to_vec());
-        ControlFlow::<()>::Continue(())
-    });
-    match outcome {
-        Outcome::Exhausted => Ok(solutions),
-        Outcome::Stopped(()) => unreachable!("the consumer never stops the enumeration"),
-        Outcome::LimitReached => unreachable!("enumerate is never bounded by limits"),
-        Outcome::Undecided(expr) => {
-            Err(format!("The guard of a quantifier rewrites to {expr}, which is not true or false").into())
-        }
-        Outcome::NotEnumerable(variable, reason) => {
-            Err(format!("Cannot enumerate the values of {variable}: {reason:?}").into())
-        }
-    }
-}
-
 impl LPS for PbesExplorer<'_> {
     type Value = usize;
     type Label = ();
@@ -752,7 +749,6 @@ impl LPS for PbesExplorer<'_> {
     fn create_context(&self) -> PbesContext {
         PbesContext {
             rewriter: self.rewriter.create_context(),
-            environment: Environment::default(),
             prepared: None,
             states: self.state_writer(),
             successor: Vec::new(),

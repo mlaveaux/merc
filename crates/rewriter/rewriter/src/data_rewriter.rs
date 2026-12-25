@@ -1,4 +1,5 @@
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use merc_data::DataExpression;
 use merc_data::DataVariable;
@@ -39,8 +40,10 @@ pub struct InnerDataRewriter {
 /// The [InnerRewriter::Context] of an [InnerDataRewriter].
 pub struct DataRewriterContext {
     engine: RewriterEngineContext,
-    enumerator: EnumeratorContext,
-    frame: EnumeratorFrame,
+    /// Shared with the searches that are running, whose consumers get this context as well.
+    enumerator: Rc<EnumeratorContext>,
+    /// The frames that no running search uses. A nested search needs a frame of its own.
+    frames: Vec<EnumeratorFrame>,
 }
 
 impl DataRewriterContext {
@@ -94,7 +97,8 @@ impl InnerDataRewriter {
     }
 
     /// Enumerates the values of `vars` for which `body` rewrites to `true`, see
-    /// [Enumerator::enumerate]. The rewriter that `consume` gets uses the engine of this one.
+    /// [Enumerator::enumerate]. `consume` gets this rewriter and `context`, with which it can start
+    /// a nested enumeration.
     ///
     /// # Preconditions
     ///
@@ -107,7 +111,7 @@ impl InnerDataRewriter {
         consume: F,
     ) -> Outcome<B>
     where
-        F: for<'r> FnMut(&mut BoundRewriter<'r, RewriterEngine>, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&InnerDataRewriter, &mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
         let body = self.rewrite(context, body);
         self.enumerate_normalized(context, vars, body, consume)
@@ -122,17 +126,20 @@ impl InnerDataRewriter {
         consume: F,
     ) -> Outcome<B>
     where
-        F: for<'r> FnMut(&mut BoundRewriter<'r, RewriterEngine>, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&InnerDataRewriter, &mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
-        let mut rewriter = BoundRewriter::new(&self.engine, &mut context.engine);
-        self.enumerator.enumerate_normalized(
-            &context.enumerator,
-            &mut context.frame,
-            &mut rewriter,
+        let enumerator = context.enumerator.clone();
+        let mut frame = context.frames.pop().unwrap_or_default();
+        let outcome = self.enumerator.enumerate_normalized(
+            &enumerator,
+            &mut frame,
+            &mut BoundRewriter::new(self, context),
             vars,
             body,
             consume,
-        )
+        );
+        context.frames.push(frame);
+        outcome
     }
 }
 
@@ -142,8 +149,8 @@ impl InnerRewriter for InnerDataRewriter {
     fn create_context(&self) -> DataRewriterContext {
         DataRewriterContext {
             engine: self.engine.create_context(),
-            enumerator: self.enumerator.create_context(),
-            frame: EnumeratorFrame::default(),
+            enumerator: Rc::new(self.enumerator.create_context()),
+            frames: Vec::new(),
         }
     }
 
@@ -177,7 +184,7 @@ impl DataRewriter {
     /// [InnerDataRewriter::enumerate].
     pub fn enumerate<F, B>(&mut self, vars: &[DataVariable], body: &DataExpression, consume: F) -> Outcome<B>
     where
-        F: for<'r> FnMut(&mut BoundRewriter<'r, RewriterEngine>, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&InnerDataRewriter, &mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
         self.rewriter.enumerate(&mut self.context, vars, body, consume)
     }

@@ -17,9 +17,7 @@ use merc_explore::StateEffect;
 use merc_explore::Summand;
 use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
-use merc_sabre::BoundRewriter;
 use merc_sabre::InnerRewriter;
-use merc_sabre::Rewriter;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_utilities::MercError;
 use merc_utilities::optimized_and;
@@ -493,8 +491,7 @@ impl Summand for SrfExplorerSummand<'_> {
             if !is_bool_literal(&condition, true) {
                 return Err(undecided_condition(&condition));
             }
-            let mut rewriter = BoundRewriter::new(self.rewriter, rewriter_context);
-            self.write(&mut rewriter, image, values, next_state);
+            self.write(rewriter_context, image, values, next_state);
             return report(&(), next_state);
         }
 
@@ -502,9 +499,9 @@ impl Summand for SrfExplorerSummand<'_> {
             rewriter_context,
             &self.variables[..self.num_summation_variables],
             condition,
-            |rewriter, solution| {
+            |_rewriter, context, solution| {
                 image[..self.num_summation_variables].clone_from_slice(solution.values());
-                self.write(rewriter, image, values, next_state);
+                self.write(context, image, values, next_state);
                 match report(&(), next_state) {
                     Ok(()) => ControlFlow::Continue(()),
                     Err(error) => ControlFlow::Break(error),
@@ -525,16 +522,16 @@ impl Summand for SrfExplorerSummand<'_> {
 
 impl SrfExplorerSummand<'_> {
     /// Writes the new values of the parameters under the substitution by `image` to `next_state`.
-    fn write<R: Rewriter>(
+    fn write(
         &self,
-        rewriter: &mut R,
+        context: &mut DataRewriterContext,
         image: &[DataExpression],
         values: &mut ConcurrentTermSetWriter,
         next_state: &mut [usize],
     ) {
         let sigma = SliceSubstitution::new(&self.variables, image);
         for (position, value) in &self.writes {
-            next_state[*position] = values.insert(&rewriter.rewrite_with(value, &sigma));
+            next_state[*position] = values.insert(&self.rewriter.rewrite_with(context, value, &sigma));
         }
     }
 }

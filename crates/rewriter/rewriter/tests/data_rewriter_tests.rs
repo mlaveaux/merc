@@ -207,7 +207,7 @@ fn test_enumerate_solutions_of_a_body_with_a_quantifier() {
         let mut rewriter = DataRewriter::new(kind, &data_spec).unwrap();
 
         let mut solutions = Vec::new();
-        let outcome: Outcome = rewriter.enumerate(&variables, &body, |_, solution| {
+        let outcome: Outcome = rewriter.enumerate(&variables, &body, |_, _, solution| {
             solutions.push(solution.values()[0].to_string());
             ControlFlow::Continue(())
         });
@@ -219,9 +219,9 @@ fn test_enumerate_solutions_of_a_body_with_a_quantifier() {
         );
 
         // The body is true for every solution.
-        let outcome = rewriter.enumerate(&variables, &body, |rewriter, solution| {
+        let outcome = rewriter.enumerate(&variables, &body, |rewriter, context, solution| {
             let sigma = SliceSubstitution::new(&variables, solution.values());
-            ControlFlow::Break(rewriter.rewrite_with(&body, &sigma))
+            ControlFlow::Break(rewriter.rewrite_with(context, &body, &sigma))
         });
         match outcome {
             Outcome::Stopped(value) => assert_eq!(value, DataExpression::bool_literal(true)),
@@ -246,7 +246,7 @@ fn test_context_of_another_rewriter_is_rejected() {
         .create_context();
     let _: Outcome = InnerDataRewriter::new(RewriterKind::Naive, &data_spec)
         .unwrap()
-        .enumerate(&mut context, &variables, &lambda.body().protect(), |_, _| {
+        .enumerate(&mut context, &variables, &lambda.body().protect(), |_, _, _| {
             ControlFlow::Continue(())
         });
 }
